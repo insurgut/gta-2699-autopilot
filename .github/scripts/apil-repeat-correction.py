@@ -59,6 +59,18 @@ patch('src/controller.cpp','''            auto source=inputEnterMarkers(saved.po
             }
             if(!routeCorrectionSession.accepts(token,id,geometry)){''')
 patch('src/controller.cpp','''            ++routeVisualRevision;routeCorrectionSession={};''','''            ++routeVisualRevision;routeCorrectionSession.advance(correctionGeometryStamp(route));''')
+patch('src/route_catalog.hpp','''    std::error_code ec;
+    if(!std::filesystem::copy_file(target,backup,std::filesystem::copy_options::overwrite_existing,ec)||ec)return false;
+    if(!replaceRouteFile(temp,target))return false;''','''    auto backupTemp=backup;backupTemp+=".tmp";
+#ifdef _WIN32
+    // MinGW filesystem copy_file(overwrite_existing) rejected the second save.
+    // Stage the backup with the Windows API, then atomically replace it.
+    if(!CopyFileW(target.c_str(),backupTemp.c_str(),FALSE))return false;
+#else
+    std::error_code ec;
+    if(!std::filesystem::copy_file(target,backupTemp,std::filesystem::copy_options::overwrite_existing,ec)||ec)return false;
+#endif
+    if(!replaceRouteFile(backupTemp,backup)||!replaceRouteFile(temp,target))return false;''')
 files['src/repeat_correction_tests.cpp']=r'''
 #include "route_correction.hpp"
 #include "route_catalog.hpp"
