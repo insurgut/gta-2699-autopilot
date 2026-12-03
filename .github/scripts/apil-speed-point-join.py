@@ -301,13 +301,13 @@ def apply_map_join(files,version):
     patch('ui/route-editor.js','''const project=q=>''',editor+'''const project=q=>''')
     patch('ui/route-editor.js','''const open=pinned&&(heldOpen);''','''const open=pinned&&(heldOpen||dock.classList.contains('is-joining'));''')
     patch('ui/route-editor.js','''function fit(city=false){pendingFit=false;''','''function fit(city=false){if(!city&&joinDraft?.a&&joinDraft.b){fitJoinView();draw();return;}pendingFit=false;''')
-    patch('ui/route-editor.js','''   for(let i=0;i+1<p.length;i++){const a=screen[i]''',
+    patch('ui/route-editor.js','''  for(let i=0;i+1<p.length;i++){const a=screen[i]''',
 '''   if(joinDraft?.a&&joinDraft.b){
        markerLayer.style.visibility='hidden';endpointLayer.style.visibility='hidden';
        drawMapJoin();
    }else{
    markerLayer.style.visibility='';endpointLayer.style.visibility='';
-   for(let i=0;i+1<p.length;i++){const a=screen[i]''')
+  for(let i=0;i+1<p.length;i++){const a=screen[i]''')
     patch('ui/route-editor.js','''drawWaitMarkers();drawEndpoints();''','''drawWaitMarkers();drawEndpoints();}''')
     patch('ui/route-editor.js','''function update(){const state=getState(),next=''', '''function update(){updateMapJoin();const state=getState(),next=''')
     patch('ui/route-editor.js','''const pan=e.button===1||e.shiftKey;if(!pan&&(s.playing||s.recording))return;''',
@@ -587,7 +587,7 @@ change(path,
 path='ui/app.js'
 change(path,"let routeSignature='';","let routeSignature='';let routeLinkDraft=null;")
 change(path,
-'''     tools.append(select,join,hint);''',
+'''    tools.append(select,join,hint);''',
 '''     const pointJoin=document.createElement('button');pointJoin.type='button';pointJoin.className='button button-small';
      pointJoin.disabled=state.playing||state.recording;
      pointJoin.textContent=routeLinkDraft?'Соединить в выбранной точке':'Запомнить точку выхода';
