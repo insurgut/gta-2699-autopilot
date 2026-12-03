@@ -9,12 +9,15 @@ const path=require('node:path');
  await page.addInitScript(()=>{
    window.originalPoints=[[0,0,10,0,0,0],[100,0,10,0,0,0],[200,0,10,0,0,0]];
    window.nativePoints=originalPoints.map(p=>p.slice());window.commands=[];window.rejectNext=false;
+   window.nativeToken=null;window.nativeSerial=0;window.appliedTokens=[];window.lastSaveReply=null;
    window.emit=payload=>District.update(payload);
    window.chrome.webview={addEventListener(){},postMessage(command){
      commands.push(command);const p=command.split('|');
-     if(p[1]==='correctionPreview')setTimeout(()=>emit({routeCorrection:{kind:'preview',token:p[3],points:nativePoints}}),0);
+     if(p[1]==='correctionPreview')setTimeout(()=>{nativeToken=p[3];emit({routeCorrection:{kind:'preview',token:p[3],points:nativePoints}});},0);
      if(p[1]==='correct')setTimeout(()=>{
        if(rejectNext){rejectNext=false;emit({routeCorrection:{kind:'saved',token:p[3],error:'Не удалось сохранить маршрут.'}});return;}
+       if(p[3]!==nativeToken||Number(p[10])!==nativePoints.length){emit({routeCorrection:{kind:'saved',token:p[3],error:'Устаревший запрос.'}});return;}
+       appliedTokens.push(p[3]);nativeToken='native-next-'+(++nativeSerial);
        const edge=Number(p[4]),t=Number(p[5]),dx=Number(p[6]),dy=Number(p[7]),radius=Number(p[9]);
        const arcs=[0];for(let i=1;i<nativePoints.length;i++)arcs.push(arcs[i-1]+Math.hypot(...nativePoints[i].slice(0,3).map((v,k)=>v-nativePoints[i-1][k])));
        const center=arcs[edge]+(arcs[edge+1]-arcs[edge])*t,points=[],samples=[];
@@ -29,7 +32,8 @@ const path=require('node:path');
        for(let i=0;i<points.length;i++){const w=Math.max(0,1-Math.abs(samples[i]-center)/radius),f=w*w*(3-2*w);points[i][0]+=dx*f;points[i][1]+=dy*f;}
        nativePoints=points;
        emit({path:points.map(p=>[p[0],p[1],p[3],p[4],p[5]]),routes:[{id:'one',name:'Маршрут 1',color:'#60aaff',points:points.length}]});
-       emit({routeCorrection:{kind:'saved',token:p[3],points}});
+       lastSaveReply={kind:'saved',token:p[3],nextToken:nativeToken,points};
+       emit({routeCorrection:lastSaveReply});
      },50);
    }};
  });
@@ -65,11 +69,28 @@ const path=require('node:path');
  await page.waitForFunction(()=>document.querySelector('.route-overview-toolbar [role=status]').textContent==='Не удалось сохранить маршрут.');
  assert.deepEqual(await page.evaluate(()=>nativePoints),saved);
  pos=await begin(100);await page.mouse.move(pos.x+10,pos.y-10);await page.mouse.up({button:'right'});
- await page.waitForFunction(()=>commands.filter(c=>c.startsWith('route|correctionPreview|')).length===3);
+ await page.waitForFunction(()=>nativeSerial===2&&!document.querySelector('[data-correction=radius]').disabled);
  assert.equal(await count(),3);
+ // The same editing session must remain ready after every acknowledgment.
+ // No extra preview request, mode toggle or page navigation is needed.
+ for(let i=0;i<25;i++){
+   const first=await page.evaluate(()=>nativePoints[0].slice());
+   const previousCount=await count();
+   const previousReply=await page.evaluate(()=>lastSaveReply);
+   pos=await begin(first[0],first[1]);
+   await page.mouse.move(pos.x+4,pos.y-3);await page.mouse.up({button:'right'});
+   await page.waitForFunction(n=>nativeSerial===n&&!document.querySelector('[data-correction=radius]').disabled,3+i);
+   assert.equal(await count(),previousCount+1);
+   assert.equal(await toggle.getAttribute('aria-pressed'),'true');
+   await page.evaluate(reply=>{emit({routeCorrection:reply});emit({speed:0,message:'Кадр карты обновлён.'});},previousReply);
+   assert.equal(await page.evaluate(()=>commands.filter(c=>c.startsWith('route|correctionPreview|')).length),1);
+ }
+ assert.equal(await page.evaluate(()=>new Set(appliedTokens).size),27);
+ assert.equal(await page.evaluate(()=>nativePoints.at(-1)[0]),200);
+ assert.equal(await page.evaluate(()=>nativePoints.at(-1)[1]),0);
  await toggle.click();assert.equal(await toggle.getAttribute('aria-pressed'),'false');
  await page.evaluate(()=>emit({playing:true}));assert.equal(await toggle.isDisabled(),true);
  assert.deepEqual(errors,[]);
- console.log('PASS: RMB preview, release-save, local sparse-point movement, fixed ends/Z, Esc/lost capture/no-op, failure rollback/retry and busy state');
+ console.log('PASS: 27 successful corrections in one session, no reload/toggle, stale acknowledgments, rollback/retry, local geometry, cancel and busy state');
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exit(1)});

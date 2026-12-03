@@ -18,6 +18,7 @@ on:
       - .github/scripts/apil-map-overview.js
       - .github/scripts/apil-route-chain*
       - .github/scripts/apil-route-correction*
+      - .github/scripts/apil-repeat-correction.py
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -92,6 +93,8 @@ jobs:
         run: python3 .github/scripts/apil-route-chain.py
       - name: Apply APIL 0.2.21 local route correction
         run: python3 .github/scripts/apil-route-correction.py
+      - name: Apply APIL 0.2.22 continuous correction sessions
+        run: python3 .github/scripts/apil-repeat-correction.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -154,12 +157,23 @@ jobs:
       - name: Test point joins, deleted route numbers and catalog persistence
         working-directory: apil-build
         run: |
-          for test in speed_and_point_join_tests map_overview_tests route_catalog_tests route_chain_tests route_correction_tests; do
+          for test in speed_and_point_join_tests map_overview_tests route_catalog_tests route_chain_tests route_correction_tests repeat_correction_tests; do
             g++ -std=c++17 -O2 -Wall -Wextra -I src "src/${test}.cpp" -o "/tmp/${test}"
             "/tmp/${test}"
           done
           node --check ui/app.js
           node --check ui/route-editor.js
+      - name: Build Windows regression test for repeated correction saves
+        working-directory: apil-build
+        run: |
+          mkdir -p dist
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/repeat_correction_tests.cpp -o dist/APIL-correction-regression.exe
+      - name: Upload Windows correction regression test
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-correction-regression
+          path: apil-build/dist/APIL-correction-regression.exe
+          if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build
         run: |
