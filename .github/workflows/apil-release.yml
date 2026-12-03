@@ -13,6 +13,7 @@ on:
       - .github/scripts/apil-hard-no-brake-keys.py
       - .github/scripts/apil-route-lock-merge.py
       - .github/scripts/apil-straight-cruise.py
+      - .github/scripts/apil-speed-point-join.py
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   workflow_dispatch:
@@ -74,6 +75,8 @@ jobs:
           PY
       - name: Apply APIL 0.2.16 straight-route cruise update
         run: python3 .github/scripts/apil-straight-cruise.py
+      - name: Apply APIL 0.2.17 speed and point-join update
+        run: python3 .github/scripts/apil-speed-point-join.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
