@@ -59,7 +59,7 @@ struct RouteCruiseBrake {
     }
 };
 struct SpeedDemand {''')
-change('src/controller.cpp',' GpsBrakeModel gpsBrakeModel;',' GpsBrakeModel gpsBrakeModel;\n RouteCruiseBrake routeCruiseBrake;')
+change('src/controller.cpp','GpsTurnPace gpsTurnPace;','GpsTurnPace gpsTurnPace;\n RouteCruiseBrake routeCruiseBrake;')
 change('src/controller.cpp','void release(){cancelHorn();speedDemand.reset();','void release(){cancelHorn();speedDemand.reset();routeCruiseBrake.reset();')
 change('src/controller.cpp','contactBackoff.reset();speedDemand.reset();','contactBackoff.reset();speedDemand.reset();routeCruiseBrake.reset();')
 # Both normal tracking calls in the Drive state had anticipation disabled.
@@ -75,8 +75,11 @@ files[path]=s.encode('utf-8')
 change(path,
 '''        const bool clearCruise=!gpsDriving&&!enterApproachActive&&!obstacleNearby&&
             !forwardDetour.active()&&!trafficRisk.entity&&requestedTarget>=maximum()-.15f;''',
-'''        const auto localProjection=projectRouteEdge(activeRoute[segment],activeRoute[segment+1],point());
-        const float localCap=routeSpeedAt(activeRoute[segment],activeRoute[segment+1],localProjection.t,maximum());
+'''        float localCap=maximum();
+        if(!gpsDriving&&activeRoute.size()>1&&segment<activeRoute.size()-1){
+            const auto localProjection=projectRouteEdge(activeRoute[segment],activeRoute[segment+1],point());
+            localCap=routeSpeedAt(activeRoute[segment],activeRoute[segment+1],localProjection.t,maximum());
+        }
         const bool clearCruise=routeClearCruise(requestedTarget,localCap,
             !gpsDriving&&!enterApproachActive&&!obstacleNearby&&
             !forwardDetour.active()&&!trafficRisk.entity&&!output.arrived);''')
