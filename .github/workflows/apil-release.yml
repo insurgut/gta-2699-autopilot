@@ -12,6 +12,7 @@ on:
       - .github/scripts/apil-section-regressions-fix.py
       - .github/scripts/apil-hard-no-brake-keys.py
       - .github/scripts/apil-route-lock-merge.py
+      - .github/scripts/apil-straight-cruise.py
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   workflow_dispatch:
@@ -61,9 +62,18 @@ jobs:
               if current>=target:print('Already at',current,'skipping',script)
               else:run(['python3',script],check=True)
           PY
-      - name: Apply route lock and merge update, APIL 0.2.14
+      - name: Apply route lock and merge update only if needed
         run: |
-          python3 .github/scripts/apil-route-lock-merge.py
+          python3 - <<'PY'
+          from zipfile import ZipFile
+          from subprocess import run
+          with ZipFile('source/APIL-source.zip') as z:
+              version=z.read('src/apil_release.hpp').decode().split('apilVersion[]="',1)[1].split('"',1)[0]
+          if tuple(map(int,version.split('.')))<(0,2,14):
+              run(['python3','.github/scripts/apil-route-lock-merge.py'],check=True)
+          PY
+      - name: Apply APIL 0.2.16 straight-route cruise update
+        run: python3 .github/scripts/apil-straight-cruise.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -116,6 +126,13 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -I src src/route_lock_merge_tests.cpp -o /tmp/apil-route-lock-tests
           /tmp/apil-route-lock-tests
+      - name: Test straight-road cruise and braking hysteresis
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -I src src/straight_cruise_tests.cpp -o /tmp/apil-straight-cruise-tests
+          /tmp/apil-straight-cruise-tests
+          g++ -std=c++17 -O2 -Wall -Wextra -I src src/cruise_braking_tests.cpp -o /tmp/apil-cruise-braking-tests
+          /tmp/apil-cruise-braking-tests
       - name: Build Windows x64 application
         working-directory: apil-build
         run: |
