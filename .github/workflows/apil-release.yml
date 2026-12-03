@@ -11,6 +11,7 @@ on:
       - .github/scripts/apil-section-no-braking.py
       - .github/scripts/apil-section-regressions-fix.py
       - .github/scripts/apil-hard-no-brake-keys.py
+      - .github/scripts/apil-route-lock-merge.py
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   workflow_dispatch:
@@ -49,7 +50,8 @@ jobs:
           from subprocess import run
           for target, script in [
               ((0,2,11),'.github/scripts/apil-section-no-braking.py'),
-              ((0,2,12),'.github/scripts/apil-section-regressions-fix.py')
+              ((0,2,12),'.github/scripts/apil-section-regressions-fix.py'),
+              ((0,2,13),'.github/scripts/apil-hard-no-brake-keys.py')
           ]:
               with ZipFile('source/APIL-source.zip') as z:
                   source=z.read('src/apil_release.hpp').decode()
@@ -59,9 +61,9 @@ jobs:
               if current>=target:print('Already at',current,'skipping',script)
               else:run(['python3',script],check=True)
           PY
-      - name: Block APIL brake inputs for marked sections, APIL 0.2.13
+      - name: Apply route lock and merge update, APIL 0.2.14
         run: |
-          python3 .github/scripts/apil-hard-no-brake-keys.py
+          python3 .github/scripts/apil-route-lock-merge.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -109,6 +111,11 @@ jobs:
         run: |
           g++ -std=c++17 -O2 -Wall -Wextra -I src src/no_braking_key_policy_tests.cpp -o /tmp/apil-no-brake-key-tests
           /tmp/apil-no-brake-key-tests
+      - name: Test route locking and merging
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -I src src/route_lock_merge_tests.cpp -o /tmp/apil-route-lock-tests
+          /tmp/apil-route-lock-tests
       - name: Build Windows x64 application
         working-directory: apil-build
         run: |
