@@ -8,8 +8,105 @@ archive=Path("source/APIL-source.zip")
 with ZipFile(archive) as z:
     assert z.testzip() is None
     files={i.filename:z.read(i) for i in z.infolist() if not i.is_dir()}
-if b'apilVersion[]="0.2.14"' in files['src/apil_release.hpp']:
-    print('APIL 0.2.14 already applied')
+
+def apply_cruise_fix():
+    """APIL 0.2.15: brake only for real overspeed, not the acceleration ramp."""
+    with ZipFile(archive) as z:
+        assert z.testzip() is None
+        f={i.filename:z.read(i) for i in z.infolist() if not i.is_dir()}
+    if b'apilVersion[]="0.2.15"' in f['src/apil_release.hpp']:
+        print('APIL 0.2.15 already applied')
+        return
+    assert b'apilVersion[]="0.2.14"' in f['src/apil_release.hpp']
+    def change(path, old, new):
+        body=f[path].decode('utf-8-sig')
+        assert body.count(old)==1, (path, old[:150], body.count(old))
+        f[path]=body.replace(old,new,1).encode('utf-8')
+    # A filtered acceleration demand can be lower than the actual speed even
+    # when the route permits acceleration. It must not be a braking target.
+    # Preserve the immediate brake for real limits, stops and traffic conflicts.
+    change('src/speed_profile.hpp','struct SpeedDemand {',r'''// Distances and speeds are in metres and m/s. A clear-road cruise
+// coasts through a small overspeed band instead of alternating W/S.
+inline float routeBrakeDuty(float actual,float requested,bool cruise){
+    const float excess=actual-requested;
+    if(!cruise)return excess>.6f?1.0f:0.0f;
+    if(excess<=1.4f)return 0.0f;
+    return std::clamp((excess-1.0f)*.45f,.18f,1.0f);
+}
+struct SpeedDemand {''')
+    change('src/controller.cpp',
+        '        output.targetSpeed=speedDemand.update(now,output.targetSpeed,speed,gpsDriving||smartEnabled(improvements.anticipatorySpeed));',
+        '''        const float requestedTarget=output.targetSpeed;
+        const bool clearCruise=!gpsDriving&&!enterApproachActive&&!obstacleNearby&&
+            !forwardDetour.active()&&!trafficRisk.entity&&requestedTarget>=maximum()-.15f;
+        output.targetSpeed=speedDemand.update(now,output.targetSpeed,speed,gpsDriving||smartEnabled(improvements.anticipatorySpeed));''')
+    change('src/controller.cpp',
+        'const float brakeDuty=gpsDriving?gpsBrakeModel.brakeDuty(speed,output.targetSpeed):(speed>output.targetSpeed+.6f?1.0f:0.0f);',
+        'const float brakeDuty=gpsDriving?gpsBrakeModel.brakeDuty(speed,output.targetSpeed):routeBrakeDuty(speed,requestedTarget,clearCruise);')
+    # The old passing width intentionally yielded to adjacent lanes, even if
+    # the vehicles' physical footprints could never overlap. Keep the actual
+    # collision predictor and the route obstacle/stop mechanisms unchanged.
+    change('src/traffic_prediction.hpp',
+        'const float passingWidth=std::clamp(hw+t.box.halfWidth+2.4f,3.5f,5.5f);',
+        'const float passingWidth=std::clamp(hw+t.box.halfWidth+.35f,.5f,12.0f);')
+    change('src/traffic_horn_tests.cpp',
+        'assert(approach(3.1f,45,-11).approaching(1200,car,6,1.05f,2.5f,0)==7);',
+        '''assert(approach(3.1f,45,-11).approaching(1200,car,6,1.05f,2.5f,0)==0);
+ assert(approach(1.0f,45,-11).approaching(1200,car,6,1.05f,2.5f,0)==7);''')
+    change('src/traffic_horn_tests.cpp',
+        'assert(approach(-3,-32,16).approaching(1200,car,6,1.05f,2.5f,0)==7);',
+        '''assert(approach(-3,-32,16).approaching(1200,car,6,1.05f,2.5f,0)==0);
+ assert(approach(-1,-32,16).approaching(1200,car,6,1.05f,2.5f,0)==7);''')
+    f['src/cruise_braking_tests.cpp']=r'''#include "speed_profile.hpp"
+#include <cassert>
+int main(){
+    // Clear road: actual speed 20 m/s; target slightly lower or higher.
+    assert(routeBrakeDuty(20,19,true)==0);
+    assert(routeBrakeDuty(20,20,true)==0);
+    assert(routeBrakeDuty(20,21,true)==0);
+    assert(routeBrakeDuty(20,18,true)>0&&routeBrakeDuty(20,18,true)<1);
+    assert(routeBrakeDuty(25,20,true)==1);
+    // A real upcoming limit or obstruction retains immediate braking.
+    assert(routeBrakeDuty(20,19,false)==1);
+    assert(routeBrakeDuty(20,0,false)==1);
+    // The acceleration ramp may lag the actual vehicle speed.
+    SpeedDemand demand;
+    demand.update(1000,25,10);
+    const float ramp=demand.update(1100,25,12);
+    assert(ramp<12);
+    assert(routeBrakeDuty(12,25,true)==0);
+    assert(routeBrakeDuty(12,25,false)==0);
+}
+'''.encode('utf-8')
+    for path,old,new in [
+        ('src/apil_release.hpp','apilVersion[]="0.2.14"','apilVersion[]="0.2.15"'),
+        ('src/apil_release.hpp','apilVersionWide[]=L"0.2.14"','apilVersionWide[]=L"0.2.15"'),
+        ('ui/app.js',"version:'0.2.14'","version:'0.2.15'"),
+        ('ui/index.html','<span data-text="version">0.2.14</span>','<span data-text="version">0.2.15</span>')]:
+        change(path,old,new)
+    # Test the actual source headers before publishing the archive.
+    with TemporaryDirectory() as td:
+        dest=Path(td)
+        for name,body in f.items():
+            if name.startswith('src/') and name.endswith(('.hpp','.h','.cpp')):
+                p=dest/name
+                p.parent.mkdir(parents=True,exist_ok=True)
+                p.write_bytes(body)
+        for test in ('cruise_braking_tests','traffic_horn_tests'):
+            exe=dest/test
+            subprocess.run(['g++','-std=c++17','-O2','-Wall','-Wextra',
+                str(dest/'src'/ (test+'.cpp')),'-o',str(exe)],check=True)
+            subprocess.run([str(exe)],check=True)
+    tmp=archive.with_suffix('.0.2.15.tmp')
+    with ZipFile(tmp,'w',compression=ZIP_DEFLATED,compresslevel=6) as z:
+        for name,body in sorted(f.items()):z.writestr(name,body)
+    with ZipFile(tmp) as z:
+        assert z.testzip() is None and b'0.2.15' in z.read('src/apil_release.hpp')
+    os.replace(tmp,archive)
+    print('APIL 0.2.15: cruise overspeed coasting, actual target braking and lane-aware yielding')
+
+if any(v in files['src/apil_release.hpp'] for v in (b'apilVersion[]="0.2.14"',b'apilVersion[]="0.2.15"')):
+    apply_cruise_fix()
     raise SystemExit(0)
 assert b'apilVersion[]="0.2.13"' in files['src/apil_release.hpp'], "Expected APIL 0.2.13"
 def replace(path,before,after):
@@ -246,3 +343,5 @@ with ZipFile(tmp) as z:
     assert z.testzip() is None and b'0.2.14' in z.read('src/apil_release.hpp')
 os.replace(tmp,archive)
 print('APIL 0.2.14: route locking, ordered tracking, merge UI and native tests')
+
+apply_cruise_fix()
