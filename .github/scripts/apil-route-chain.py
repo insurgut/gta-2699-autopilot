@@ -25,9 +25,18 @@ files[path]=(s[:start]+(root/'apil-route-chain.js').read_text(encoding='utf-8')+
 patch(path,'  function cancelMapJoin(redraw=true){','''  function cancelMapJoin(redraw=true){
       if(chainDraft?.saving)return;
       clearRouteChain();''')
-patch(path,'  function beginMapJoin(first,second){','''  function beginMapJoin(first,second){
-      if(chainDraft?.saving)return;
-      clearRouteChain();''')
+s=files[path].decode('utf-8-sig')
+start=s.index('  function beginMapJoin(first,second){')
+end=s.index('  function receiveMapJoin(reply){',start)
+files[path]=(s[:start]+'''  function beginMapJoin(first,second){
+      if(busyOverview()||chainDraft?.saving||joinDraft?.saving||first===second)return;
+      const routes=getState().routes;
+      if(!routes.some(r=>r.id===first)||!routes.some(r=>r.id===second))return;
+      cancelOverview();
+      overviewButton('edit').onclick();
+      overviewBar.scrollIntoView({block:'start',behavior:'smooth'});
+  }
+'''+s[end:]).encode('utf-8')
 patch(path,'receiveAllRoutes,cancelMapJoin,select','receiveAllRoutes,receiveRouteChain,cancelMapJoin,select')
 patch('ui/app.js','function update(next){','''function update(next){
     if(next.routeChainSaved){routeEditor.receiveRouteChain(next.routeChainSaved);return;}''')

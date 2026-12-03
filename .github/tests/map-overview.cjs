@@ -80,6 +80,11 @@ const path=require('node:path');
  await undo.click();assert.equal(await pairs.textContent(),'A→B');assert.equal(await save.isEnabled(),true);
  await page.keyboard.press('Escape');assert.equal(await edit.getAttribute('aria-pressed'),'false');assert.equal(await count(),before);
  await edit.click();await edit.click();assert.equal(await edit.getAttribute('aria-pressed'),'false');
+ // The older map button must open the same eight-join editor.
+ await page.getByRole('button',{name:'Соединить на карте',exact:true}).click();
+ assert.equal(await edit.getAttribute('aria-pressed'),'true');
+ await join(1);await join(2);await page.keyboard.press('Escape');
+ assert.equal(await page.evaluate(()=>commands.some(x=>x.startsWith('route|mapPair|')||x.startsWith('route|mergeAt|'))),false);
  await page.evaluate(()=>publish({playing:true}));assert.equal(await edit.isDisabled(),true);
  assert.deepEqual(errors,[]);
  console.log('PASS: 1/4/8 joins, AB..OP, direct continuation, continue button, undo, max 8, atomic save, native error retry, delete, cancel and invalid pairs');
