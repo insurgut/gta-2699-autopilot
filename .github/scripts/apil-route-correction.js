@@ -128,6 +128,9 @@
   stage.addEventListener('pointercancel',()=>{if(correctionDrag){abortCorrectionDrag();overviewStatus('Перетаскивание отменено.');}},true);
   canvas.addEventListener('lostpointercapture',()=>{if(correctionDrag){abortCorrectionDrag();overviewStatus('Перетаскивание отменено.');}});
   canvas.addEventListener('wheel',e=>{if(correctionDrag){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,passive:false});
+  canvas.addEventListener('keydown',e=>{
+      if(correctionDrag&&(e.key==='Home'||e.key.startsWith('Arrow')||['+','=','-'].includes(e.key))){e.preventDefault();e.stopImmediatePropagation();}
+  },true);
   document.addEventListener('keydown',e=>{if(e.key==='Escape'&&correctionDrag){e.preventDefault();e.stopImmediatePropagation();abortCorrectionDrag();overviewStatus('Перетаскивание отменено.');}},true);
   window.addEventListener('blur',()=>{if(correctionDrag)abortCorrectionDrag();});
   window.addEventListener('resize',()=>{if(correctionDrag)abortCorrectionDrag();});
