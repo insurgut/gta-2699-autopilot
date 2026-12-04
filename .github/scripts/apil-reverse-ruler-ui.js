@@ -22,13 +22,22 @@
       const line=(a,b,color,width)=>{ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);ctx.strokeStyle='#101820';ctx.lineWidth=width+3;ctx.stroke();ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke();};
       ctx.save();ctx.lineCap='round';
       line(point(0),point(extent),'#62d5ff',2);
+      const previousLabels={};
       const tick=(meter,chosen=false)=>{
           const major=meter%5===0,wide=chosen?1.5:major?1.1:.55;
           line(point(meter,-wide),point(meter,wide),chosen?'#ffb941':major?'#b7eeff':'#62d5ff',chosen?4:2);
           if(!major&&!chosen)return;
-          const p=point(meter,wide);ctx.font='bold 12px sans-serif';ctx.textAlign='left';
+          const side=chosen?1:(meter/5)%2===0?-1:1;
+          // Alternate labels across the spine and reserve room for the orange
+          // selected distance, including when many ticks collapse at low zoom.
+          if(!chosen&&side>0&&Math.abs(meter-selected)*view.scale<44)return;
+          const center=point(meter),offset=wide*view.scale+14;
+          const p=[center[0]+fy*offset*side,center[1]+fx*offset*side];
+          const previous=previousLabels[side];
+          if(!chosen&&previous&&Math.hypot(p[0]-previous[0],p[1]-previous[1])<44)return;
+          previousLabels[side]=p;ctx.font='bold 12px sans-serif';ctx.textAlign='center';
           ctx.lineWidth=3;ctx.strokeStyle='#101820';ctx.fillStyle=chosen?'#ffc655':'#e1f8ff';
-          const text=Number(meter.toFixed(1))+' м';ctx.strokeText(text,p[0]+5,p[1]+4);ctx.fillText(text,p[0]+5,p[1]+4);
+          const text=Number(meter.toFixed(1))+' м';ctx.strokeText(text,p[0],p[1]+4);ctx.fillText(text,p[0],p[1]+4);
       };
       for(let meter=0;meter<=extent;++meter)tick(meter,Math.abs(meter-selected)<.01);
       if(Math.abs(selected-Math.round(selected))>.01)tick(selected,true);

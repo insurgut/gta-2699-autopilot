@@ -11,14 +11,17 @@
                 SelectObject(dc,dark);MoveToEx(dc,p.x,p.y,nullptr);LineTo(dc,q.x,q.y);
                 SelectObject(dc,pen);MoveToEx(dc,p.x,p.y,nullptr);LineTo(dc,q.x,q.y);
             };
-            POINT previousLabel{};bool haveLabel=false;
+            POINT previousLabel{},chosenLabel{};bool haveLabel=false,haveChosen=false;
+            for(const auto& tick:ticks)if(tick.selected)
+                haveChosen=project(s,{tick.right.x,tick.right.y,tick.right.z},w,h,chosenLabel);
             for(size_t i=0;i<ticks.size();++i){
                 const auto& tick=ticks[i];
                 if(i&&tick.meters==ticks[i-1].meters+1)stroke(ticks[i-1].center,tick.center,minor);
                 stroke(tick.left,tick.right,tick.selected?selected:tick.major?major:minor);
                 POINT label{};
                 if(!(tick.major||tick.selected)||!project(s,{tick.right.x,tick.right.y,tick.right.z},w,h,label))continue;
-                if(!tick.selected&&haveLabel&&std::hypot(float(label.x-previousLabel.x),float(label.y-previousLabel.y))<22)continue;
+                if(!tick.selected&&haveChosen&&std::hypot(float(label.x-chosenLabel.x),float(label.y-chosenLabel.y))<50)continue;
+                if(!tick.selected&&haveLabel&&std::hypot(float(label.x-previousLabel.x),float(label.y-previousLabel.y))<40)continue;
                 wchar_t text[40]{};
                 if(std::abs(tick.meters-std::round(tick.meters))<.01f)swprintf(text,40,L"%.0f м",tick.meters);
                 else swprintf(text,40,L"%.1f м",tick.meters);
