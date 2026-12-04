@@ -105,6 +105,8 @@ jobs:
         run: python3 .github/scripts/apil-section-speed.py
       - name: Apply APIL 0.2.25 route reverse maneuvers
         run: python3 .github/scripts/apil-reverse-maneuver.py
+      - name: Apply APIL 0.2.26 dedicated reverse control and live rear ruler
+        run: python3 .github/scripts/apil-reverse-ruler.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -219,6 +221,18 @@ jobs:
         with:
           name: APIL-correction-regression
           path: apil-build/dist/APIL-correction-regression.exe
+          if-no-files-found: error
+      - name: Test independent reverse pedals and rear metre ruler
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I src src/reverse_control_tests.cpp -o /tmp/apil-reverse-control-tests
+          /tmp/apil-reverse-control-tests
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/reverse_control_tests.cpp -o dist/APIL-reverse-control-tests.exe
+      - name: Upload Windows reverse control/ruler test
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-reverse-control-regression
+          path: apil-build/dist/APIL-reverse-control-tests.exe
           if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build

@@ -12,7 +12,7 @@ const path=require('node:path');
    window.rejectNext=false;window.holdReplies=false;window.pendingReplies=[];
    window.emit=p=>District.update(p);
    window.chrome.webview={addEventListener(){},postMessage(command){
-    commands.push(command);const p=command.split('|');if(p[0]!=='reverse')return;
+    commands.push(command);const p=command.split('|');if(p[0]!=='reverse'||p[1]!=='set')return;
     const reject=rejectNext;rejectNext=false;
     const reply=()=>{
      if(reject){emit({reverseManeuver:{token:p[7],id:p[2],error:'Не удалось сохранить манёвр.'}});return;}
@@ -31,7 +31,7 @@ const path=require('node:path');
   await page.evaluate(()=>{emit({connected:true,selectedRoute:'one',routeColor:'#60aaff',path:nativePath.map(p=>p.slice()),points:4,routes:[{id:'one',name:'Маршрут 1',color:'#60aaff',points:4}]});District.navigate('route');});
   const toggle=page.locator('[data-reverse=toggle]'),meters=page.locator('[data-reverse=meters]');
   const status=page.locator('.route-overview-toolbar [role=status]');
-  const count=()=>page.evaluate(()=>commands.filter(c=>c.startsWith('reverse|')).length);
+  const count=()=>page.evaluate(()=>commands.filter(c=>c.startsWith('reverse|set|')).length);
   async function clickAt(x){
    await page.locator('#route-canvas').scrollIntoViewIfNeeded();
    const pos=await page.evaluate(x=>{const [a,b]=testEditor.project([x,0]),r=document.querySelector('#route-canvas').getBoundingClientRect();return {x:r.x+a,y:r.y+b};},x);
