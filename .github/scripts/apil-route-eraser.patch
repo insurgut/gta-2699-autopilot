@@ -1,0 +1,430 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.28";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.28";
++inline constexpr char apilVersion[]="0.2.29";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.29";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -17,6 +17,7 @@
+ #include "seamless_loop.hpp"
+ #include "route_actions.hpp"
+ #include "reverse_sections.hpp"
++#include "route_eraser.hpp"
+ #include "ui_theme.hpp"
+ #include "apil_runtime.hpp"
+ #include "apil_update.hpp"
+@@ -966,7 +967,7 @@
+             }
+         }else if(reverseSection&&radarEnabled()){
+             enterStall.reset();forwardDetour.reset();detour.clear();
+-            if(!scene.routeClear(car,activeRoute,segment,pendingStop,std::clamp(4.f+speed*2,4.f,12.f))){
++            if(!scene.reverseRouteClear({car.x,car.y,car.z,std::atan2(sample.forward.x,sample.forward.y)},activeRoute,segment,pendingStop,std::clamp(4.f+speed*2,4.f,12.f))){
+                 avoidance.blocked=true;obstacleNearby=true;output.targetSpeed=0;
+                 message=L"Задний ход: жду освобождения записанной траектории.";
+             }else message=L"Следую выделенному участку маршрута задним ходом.";
+@@ -1361,6 +1362,48 @@
+             message=L"Настройки объекта ожидания сохранены.";
+         }else if(parts.size()==3&&parts[0]==L"gpsvalue"){
+             size_t used=0;float value=std::stof(parts[2],&used);if(used==parts[2].size()&&std::isfinite(value)){if(parts[1]==L"gpsSpeed")gpsSpeed=std::clamp(value,5.0f,300.0f);else if(parts[1]==L"gpsWheelStep")gpsWheelStep=std::clamp(value,1.0f,30.0f);WritePrivateProfileStringW(L"gps",parts[1]==L"gpsSpeed"?L"speed":L"step",std::to_wstring(parts[1]==L"gpsSpeed"?gpsSpeed:gpsWheelStep).c_str(),settingsFile.c_str());}
++        }else if(parts.size()>=2&&parts[0]==L"erase"){
++            const auto id=parts.size()>2?parts[2]:L"",token=parts.size()>3?parts.back():L"";
++            auto reply=[&](const std::wstring& error){
++                std::wostringstream packet;packet<<L"{\"routeErased\":{\"token\":"<<jsonString(token)<<L",\"id\":"<<jsonString(id);
++                if(!error.empty())packet<<L",\"error\":"<<jsonString(error);
++                else packet<<L",\"revision\":"<<jsonString(std::to_wstring(correctionGeometryStamp(route)))
++                    <<L",\"canUndo\":"<<(routeEraseHistory.accepts(id,correctionGeometryStamp(route))?L"true":L"false");
++                packet<<L"}}";webUi.send(packet.str());
++            };
++            if(token.empty()||token.size()>64||mode!=Mode::Idle||overlay.selecting()||gpsDriving||selectedRoute>=routeCatalog.entries.size()||
++               id!=std::wstring(routeCatalog.entries[selectedRoute].id.begin(),routeCatalog.entries[selectedRoute].id.end())){
++                reply(L"Останови проезд и выбери сохранённый маршрут.");return;
++            }
++            if(parts[1]==L"preview"&&parts.size()==4){reply(L"");return;}
++            auto number=[](const std::wstring& value,uint64_t& n){
++                if(value.empty()||value.find_first_not_of(L"0123456789")!=std::wstring::npos)return false;
++                try{n=std::stoull(value);return true;}catch(...){return false;}
++            };
++            const bool undo=parts[1]==L"undo";uint64_t stamp=0,count=0;
++            if((undo?parts.size()!=5:parts[1]!=L"save"||parts.size()!=7)||
++               !number(parts[undo?3:4],stamp)||stamp!=correctionGeometryStamp(route)){
++                reply(L"Маршрут изменился. Выключи и включи ластик снова.");return;
++            }
++            std::vector<Point> edited;RouteInputs input;
++            if(undo){
++                if(!routeEraseHistory.accepts(id,stamp)){reply(L"Стирание уже нельзя отменить: маршрут изменился.");return;}
++                edited=routeEraseHistory.points;input=routeEraseHistory.input;
++            }else if(!number(parts[3],count)||count!=route.size()||!eraseRoutePoints(route,routeInputs,parts[5],edited,input)){
++                reply(L"Нельзя стереть весь маршрут. Оставь минимум две точки.");return;
++            }
++            const auto previous=route;const auto previousInput=routeInputs;
++            if(!routeCatalog.replaceGeometry(selectedRoute,edited,input)){
++                reply(L"Не удалось сохранить стирание. Маршрут не изменён.");return;
++            }
++            routeInputs=routeCatalog.entries[selectedRoute].input;route=routeCatalog.entries[selectedRoute].points;applyRecordedPace();
++            if(undo)routeEraseHistory={};
++            else routeEraseHistory={id,correctionGeometryStamp(route),previous,previousInput};
++            routeManuallySelected=true;observedPassages.clear();grid.clear();detour.clear();forwardDetour.reset();lastGrid=0;
++            ++routeVisualRevision;
++            message=undo?L"Последнее стирание отменено.":L"Выбранные точки маршрута стёрты и сохранены.";
++            updateWebState();reply(L"");return;
++
+         }else if(parts.size()>=2&&parts[0]==L"reverseSection"&&parts[1]==L"save"){
+             const auto token=parts.size()==8?parts[7]:L"",id=parts.size()>2?parts[2]:L"";
+             auto reply=[&](const std::wstring& error){
+--- a/src/forward_navigation.hpp
++++ b/src/forward_navigation.hpp
+@@ -55,6 +55,35 @@
+         float used=0;if(r.size()<2)return {0,true};limit=std::min(limit,r.size()-1);
+         for(size_t i=segment+1;i<=limit;i++){float dx=r[i].x-car.x,dy=r[i].y-car.y,d=std::hypot(dx,dy);if(d<.001f)continue;float heading=std::atan2(dx,dy),last=0;int steps=std::max(1,int(std::ceil(d/.15f)));for(int j=0;j<=steps;j++){float t=float(j)/steps;NavPose p{car.x+dx*t,car.y+dy*t,car.z,navAngle(car.yaw+navAngle(heading-car.yaw)*t)};if(!clear(p))return {used+last,true};last=d*t;}used+=d;car={r[i].x,r[i].y,car.z,heading};}
+         return {used,false};
++    }
++    bool reverseRouteClear(NavPose car,const std::vector<Point>&r,size_t segment,size_t limit,float horizon)const{
++        if(r.size()<2||segment+1>=r.size())return false;
++        const NavPose origin=car;limit=std::min(limit,r.size()-1);float used=0;
++        for(size_t i=segment+1;i<=limit&&used<horizon;i++){
++            const auto& q=r[i];const auto& a=r[i-1];
++            const float dx=q.x-car.x,dy=q.y-car.y,d=std::hypot(dx,dy);
++            if(d<.02f)continue;
++            // A tiny waypoint may be behind the current position. Its bearing
++            // must not rotate a long truck 180 degrees in the collision model.
++            float yaw=car.yaw;
++            if(std::hypot(q.facingX,q.facingY)>.5f)yaw=std::atan2(q.facingX,q.facingY);
++            else if(std::hypot(q.x-a.x,q.y-a.y)>.05f)yaw=std::atan2(a.x-q.x,a.y-q.y);
++            const float take=std::min(d,horizon-used),fraction=take/d;
++            // Rectangle footprints are invariant under a half-turn, including
++            // when a formerly forward recording is marked as a reverse edge.
++            const float turn=std::remainder(yaw-car.yaw,NAV_PI)*fraction;
++            const int steps=std::max(1,int(std::ceil(std::max(take/.15f,std::abs(turn)/.04f))));
++            NavPose previous=car;
++            for(int j=1;j<=steps;++j){const float t=float(j)/steps;
++                NavPose next{car.x+dx*fraction*t,car.y+dy*fraction*t,car.z,navAngle(car.yaw+turn*t)};
++                // Allow backing away from an existing contact, but never
++                // deepen it or enter any new obstacle along the recorded path.
++                if(!escapeStep(origin,previous,next)||!escapeStep(origin,origin,next))return false;
++                previous=next;
++            }
++            car=previous;used+=take;
++        }
++        return true;
+     }
+     bool routeClear(NavPose car,const std::vector<Point>&r,size_t segment,size_t limit,float horizon)const{
+         if(r.size()<2||segment+1>=r.size())return false;
+--- /dev/null
++++ b/src/route_eraser.hpp
+@@ -0,0 +1,36 @@
++#pragma once
++#include "route_correction.hpp"
++#include <string>
++#include <utility>
++
++inline bool eraseRoutePoints(const std::vector<Point>& source,const RouteInputs& input,
++    const std::wstring& ranges,std::vector<Point>& out,RouteInputs& timing){
++    if(source.size()<3||source.size()>100000||ranges.empty()||ranges.size()>200000)return false;
++    std::vector<bool> removed(source.size(),false);size_t start=0,previous=0;bool first=true;
++    auto number=[](const std::wstring& value,size_t& n){
++        if(value.empty()||value.find_first_not_of(L"0123456789")!=std::wstring::npos)return false;
++        try{n=std::stoull(value);return true;}catch(...){return false;}
++    };
++    while(start<ranges.size()){
++        auto end=ranges.find(L',',start);auto item=ranges.substr(start,end==std::wstring::npos?end:end-start);
++        auto dash=item.find(L'-');size_t a=0,b=0;
++        if(dash==std::wstring::npos||!number(item.substr(0,dash),a)||!number(item.substr(dash+1),b)||
++           a>b||b>=source.size()||(!first&&a<=previous))return false;
++        for(size_t i=a;i<=b;++i)removed[i]=true;
++        previous=b;first=false;
++        if(end==std::wstring::npos)break;
++        start=end+1;if(start==ranges.size())return false;
++    }
++    std::vector<Point> result;
++    for(size_t i=0;i<source.size();++i)if(!removed[i])result.push_back(source[i]);
++    if(result.size()<2||result.size()==source.size())return false;
++    // Recorded key timing cannot be replayed against changed geometry. Actions
++    // on surviving points are already materialized in source by the controller.
++    timing={};timing.pace=input.pace==RecordedPace::Unavailable?RecordedPace::Unavailable:RecordedPace::Disabled;
++    out=std::move(result);return true;
++}
++struct RouteEraseHistory {
++    std::wstring id;uint64_t revision=0;std::vector<Point> points;RouteInputs input;
++    bool accepts(const std::wstring& routeId,uint64_t stamp)const{return !points.empty()&&id==routeId&&revision==stamp;}
++};
++inline RouteEraseHistory routeEraseHistory;
+--- /dev/null
++++ b/src/route_eraser_tests.cpp
+@@ -0,0 +1,71 @@
++#include "route_eraser.hpp"
++#include "route_catalog.hpp"
++#include "route_chain.hpp"
++#include "forward_navigation.hpp"
++#include "reverse_sections.hpp"
++#include "stops.hpp"
++#include <cassert>
++#include <iostream>
++
++int main(int argc,char** argv){
++    if(argc==3){
++        std::vector<Point> saved;assert(loadRoute(argv[1],saved));
++        std::ifstream sceneFile(argv[2]);NavPose pose;float w=0,l=0;size_t segment=0,limit=0,count=0;
++        assert(sceneFile>>pose.x>>pose.y>>pose.z>>pose.yaw>>w>>l>>segment>>limit>>count);
++        std::vector<RadarBox> boxes(count);
++        for(auto& b:boxes)assert(sceneFile>>b.x>>b.y>>b.z>>b.fx>>b.fy>>b.halfWidth>>b.halfLength>>b.halfHeight>>b.passability);
++        NavigationScene replay(boxes.data(),boxes.size(),pose.z,w,l);
++        std::cout<<"Replay: old="<<replay.routeClear({pose.x,pose.y,pose.z,navAngle(pose.yaw+NAV_PI)},saved,segment,limit,4)
++            <<" reverse="<<replay.reverseRouteClear(pose,saved,segment,limit,4)<<"\n";
++        return 0;
++    }
++    std::vector<Point> route;
++    for(int i=0;i<12;i++){Point p{float(i),0,1,8};p.direction=i>=6&&i<=9?-1:1;p.speedLimit=2;p.ignoreObstacles=true;route.push_back(p);}
++    route[6].enterCount=1;RouteInputs input;input.pace=RecordedPace::Enabled;
++    std::vector<Point> edited;RouteInputs timing;
++    assert(eraseRoutePoints(route,input,L"0-1,4-5,10-11",edited,timing));
++    assert(edited.size()==6&&edited.front().x==2&&edited.back().x==9);
++    assert(edited[2].direction==-1&&edited[2].enterCount==1&&edited[2].ignoreObstacles&&edited[2].speedLimit==2);
++    assert(timing.pace==RecordedPace::Disabled&&timing.events.empty()&&timing.anchors.empty());
++    for(auto ranges:{L"0-11",L"0-10",L"12-13",L"3-2",L"2-3,3-4",L"2-3,",L"1--2",L"-1-2",L"18446744073709551616-2",L""})
++        assert(!eraseRoutePoints(route,input,ranges,edited,timing));
++    const auto dir=std::filesystem::temp_directory_path()/("apil-eraser-"+std::to_string(inputClock()));
++    RouteCatalog catalog;catalog.open(dir);assert(catalog.add(route,"Joined route",0x63e6a0,&input));
++    for(int i=0;i<5;i++){
++        assert(eraseRoutePoints(route,input,L"0-1",edited,timing));assert(catalog.replaceGeometry(0,edited,timing));
++        RouteCatalog reopened;reopened.open(dir);assert(reopened.entries.size()==1&&reopened.entries[0].points.size()==10);
++        assert(reopened.entries[0].points[4].direction==-1&&reopened.entries[0].points[4].enterCount==1);
++        assert(catalog.replaceGeometry(0,route,input));
++    }
++    // Test a long truck backing through a narrow aisle. A nearby jitter point
++    // must not make its collision footprint spin across both walls.
++    std::vector<Point> back{{0,0,1,2},{0,-.2f,1,2},{0,-2,1,2},{0,-5,1,2}};
++    for(auto& p:back){p.direction=-1;p.facingY=1;}
++    RadarBox walls[]={{2,0,1,0,1,.4f,15,2},{-2,0,1,0,1,.4f,15,2}};
++    NavigationScene aisle(walls,2,1,1,5);
++    NavPose car{.1f,-.3f,1,0};
++    assert(aisle.clear(car));
++    assert(!aisle.routeClear({car.x,car.y,car.z,NAV_PI},back,0,3,5));
++    assert(aisle.reverseRouteClear(car,back,0,3,5));
++    // Even headings recorded in forward gear yield the same box footprint.
++    for(auto& p:back)p.facingY=-1;
++    assert(aisle.reverseRouteClear(car,back,0,3,5));
++    // Moving away from an existing bumper contact is allowed. A new rear
++    // obstacle or motion deeper into contact must still stop reverse travel.
++    RadarBox front{0,5.3f,1,0,1,1,.3f,2};NavigationScene contact(&front,1,1,1,5);
++    assert(!contact.clear({0,0,1,0}));
++    assert(contact.reverseRouteClear({0,0,1,0},back,0,3,5));
++    RadarBox rear{0,-6,1,0,1,1,.3f,2};NavigationScene blocked(&rear,1,1,1,5);
++    assert(!blocked.reverseRouteClear({0,0,1,0},back,0,3,5));
++    auto toward=back;for(auto& p:toward)p.y=-p.y;
++    assert(!contact.reverseRouteClear({0,0,1,0},toward,0,3,5));
++    // Joined routes preserve the incoming-edge gear on both sides of a seam.
++    std::vector<Point> a{{0,0,1,8},{0,5,1,8},{0,10,1,8}},b{{0,10,1,8},{0,15,1,8},{0,10,1,8},{0,5,1,8},{0,10,1,8}};
++    b[2].direction=b[3].direction=-1;
++    RouteChainDraft chain;chain.points=a;assert(chain.append(2,b,0));
++    assert(nextStop(chain.points,1)==3&&chain.points[4].direction==-1&&nextStop(chain.points,4)==5);
++    assert(catalog.add(chain.points,"Reverse joined"));RouteCatalog loaded;loaded.open(dir);
++    assert(loaded.entries.back().points[4].direction==-1);
++    std::filesystem::remove_all(dir);
++    std::cout<<"PASS: eraser ranges, retained policies/actions, repeated Windows save/undo, reverse joined persistence, narrow aisle, contact retreat and rear obstacle stop\n";
++}
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.28',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.29',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+@@ -134,7 +134,7 @@
+ const sidebarIcons={dashboard:'home',route:'route',settings:'settings',diagnostics:'pulse'};
+ document.querySelectorAll('[data-page]').forEach(el=>el.insertAdjacentHTML('afterbegin',icon(sidebarIcons[el.dataset.page])));
+ 
+-function navigate(page){if(page!=='settings'&&page!=='diagnostics'&&!state.connected)return;if(!document.querySelector(`[data-panel="${page}"]`))return;if(page!=='route'){routeEditor.stopReverseSections();routeEditor.cancelMapJoin(false);}currentPage=page;document.querySelectorAll('[data-panel]').forEach(el=>el.classList.toggle('active',el.dataset.panel===page));document.querySelectorAll('[data-page]').forEach(el=>{const active=el.dataset.page===page;el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});document.getElementById('content').scrollTop=0;if(page==='route'){renderSavedRoutes();routeEditor.update();drawRoute();}if(page==='settings')renderModels();if(page==='diagnostics')tripMap.draw();send('page:'+page);}
++function navigate(page){if(page!=='settings'&&page!=='diagnostics'&&!state.connected)return;if(!document.querySelector(`[data-panel="${page}"]`))return;if(page!=='route'){routeEditor.stopEraser();routeEditor.stopReverseSections();routeEditor.cancelMapJoin(false);}currentPage=page;document.querySelectorAll('[data-panel]').forEach(el=>el.classList.toggle('active',el.dataset.panel===page));document.querySelectorAll('[data-page]').forEach(el=>{const active=el.dataset.page===page;el.classList.toggle('active',active);el.setAttribute('aria-current',active?'page':'false');});document.getElementById('content').scrollTop=0;if(page==='route'){renderSavedRoutes();routeEditor.update();drawRoute();}if(page==='settings')renderModels();if(page==='diagnostics')tripMap.draw();send('page:'+page);}
+ function drawRoute(){if(currentPage==='route')routeEditor.draw();}
+ function renderModels(){const target=document.getElementById('models');if(target.contains(document.activeElement))return;const filter=document.getElementById('model-search').value.trim().toLowerCase();const models=state.models.filter(m=>m.hash.toLowerCase().includes(filter));const signature=JSON.stringify(models);if(modelSignature===signature)return;modelSignature=signature;target.replaceChildren();if(!models.length){const p=document.createElement('p');p.className='empty-state';p.textContent=filter?'Совпадений нет.':'Объекты появятся после подключения к игре. Сохранённые скрытые модели также останутся в этом списке.';target.append(p);return;}for(const m of models){const row=document.createElement('div');row.className='model-row';const label=document.createElement('div');const title=document.createElement('p');title.className='model-id';title.textContent='Модель '+m.hash;const distance=document.createElement('p');distance.className='description';distance.textContent=m.distance<0?'Сохранённое правило':`${m.distance.toFixed(1)} м от машины`;label.append(title,distance);const select=document.createElement('select');select.setAttribute('aria-label','Правило модели '+m.hash);select.dataset.model=m.id;for(const [value,text] of [[0,'Препятствие'],[1,'Без коллизии'],[2,'Ломаемый'],[3,'Проезжаемый'],[4,'Ожидание']]){const option=document.createElement('option');option.value=value;option.textContent=text;if(value===3)option.disabled=true;select.append(option);}select.value=String(m.rule);row.append(label,select);target.append(row);}}
+ let routeSignature='';let routeLinkDraft=null;
+@@ -200,6 +200,7 @@
+     if(el.textContent!==value)el.textContent=value;
+ }
+ function update(next){
++    if(next.routeErased){routeEditor.receiveErased(next.routeErased);return;}
+     if(next.reverseSectionSaved){routeEditor.receiveReverseSection(next.reverseSectionSaved);return;}
+     if(next.sectionEdit){routeEditor.receiveSectionEdit(next.sectionEdit);return;}
+     if(next.routeCorrection){routeEditor.receiveCorrection(next.routeCorrection);return;}
+--- a/ui/css/district.css
++++ b/ui/css/district.css
+@@ -274,3 +274,6 @@
+ .route-map-dock.is-correcting .route-map-expand{display:none}
+ 
+ .route-reverse-sections-active{cursor:crosshair}
++
++#route-canvas.route-eraser-active{cursor:crosshair}
++[data-eraser="toggle"][aria-pressed="true"]{border-color:#ff9999;background:#64363c;color:#fff}
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.28</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.29</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
+--- a/ui/route-editor.js
++++ b/ui/route-editor.js
+@@ -754,6 +754,124 @@
+       }
+   }
+ 
++  let eraserEnabled=false,eraserRequest=null,eraserRevision='',eraserUndo=false,eraserRoute='',eraserSerial=0,eraserStroke=null,eraserCursor=null;
++  const eraserButton=document.createElement('button'),eraserUndoButton=document.createElement('button');
++  eraserButton.type=eraserUndoButton.type='button';eraserButton.className=eraserUndoButton.className='button button-small';
++  eraserButton.dataset.eraser='toggle';eraserButton.textContent='Ластик';eraserButton.setAttribute('aria-pressed','false');
++  eraserUndoButton.dataset.eraser='undo';eraserUndoButton.textContent='Отменить стирание';eraserUndoButton.hidden=true;
++  overviewBar.insertBefore(eraserButton,overviewBar.querySelector('[role=status]'));
++  overviewBar.insertBefore(eraserUndoButton,overviewBar.querySelector('[role=status]'));
++  function syncEraser(){
++      const s=getState(),busy=busyOverview(),pending=Boolean(eraserRequest);
++      eraserButton.disabled=busy||!s.selectedRoute||Boolean(chainDraft)||Boolean(joinDraft)||correctionSaving||Boolean(reverseSectionPending)||Boolean(pendingSectionEdit)||pending;
++      eraserButton.setAttribute('aria-pressed',String(eraserEnabled));
++      eraserUndoButton.hidden=!eraserEnabled;eraserUndoButton.disabled=busy||pending||!eraserUndo||Boolean(eraserStroke);
++      canvas.classList.toggle('route-eraser-active',eraserEnabled);markerLayer.style.pointerEvents=endpointLayer.style.pointerEvents=eraserEnabled?'none':'';
++      if(eraserEnabled){
++          overviewButton('show').disabled=true;overviewButton('edit').disabled=true;correctionButton.disabled=true;
++          reverseSectionsToggle.disabled=true;reverseSectionsForward.disabled=true;$('section-editor').disabled=true;
++      }
++  }
++  function cancelEraserStroke(){
++      const stroke=eraserStroke;eraserStroke=null;
++      if(stroke&&canvas.hasPointerCapture(stroke.pointerId))canvas.releasePointerCapture(stroke.pointerId);
++      syncEraser();draw();
++  }
++  function stopEraser(){
++      eraserEnabled=false;eraserCursor=null;cancelEraserStroke();syncOverview();syncCorrection();syncReverseSections();syncEraser();draw();
++  }
++  function eraserSend(action,ranges=''){
++      if(eraserRequest)return;
++      const s=getState(),token='eraser-'+Date.now()+'-'+(++eraserSerial);
++      eraserRequest={token,id:s.selectedRoute,action};
++      eraserRequest.timer=setTimeout(()=>{
++          if(eraserRequest?.token!==token)return;
++          eraserRequest=null;eraserRevision='';eraserUndo=false;
++          overviewStatus('Нет подтверждения записи. Выключи и включи ластик снова.');syncEraser();draw();
++      },10000);
++      const fields=action==='save'?['erase',action,s.selectedRoute,s.path.length,eraserRevision,ranges,token]:
++          action==='undo'?['erase',action,s.selectedRoute,eraserRevision,token]:['erase',action,s.selectedRoute,token];
++      overviewStatus(action==='preview'?'Подготовка ластика…':action==='undo'?'Отмена стирания…':'Сохранение стирания…');syncEraser();send(fields.join('|'));
++  }
++  function receiveErased(reply){
++      const request=eraserRequest;
++      if(!request||request.token!==reply.token||request.id!==reply.id)return;
++      clearTimeout(request.timer);eraserRequest=null;
++      if(getState().selectedRoute!==reply.id)return;
++      if(reply.error){overviewStatus(reply.error);}
++      else if(typeof reply.revision==='string'){
++          eraserRevision=reply.revision;eraserUndo=Boolean(reply.canUndo);
++          overviewStatus(request.action==='preview'?'Зажми ЛКМ и проведи по точкам выбранного маршрута. Отпусти для сохранения.':
++              request.action==='undo'?'Последнее стирание отменено.':'Точки стёрты и сохранены. Можно отменить последнее стирание.');
++      }
++      selection=hoverSection=null;pendingFit=false;syncEraser();draw();
++  }
++  eraserButton.onclick=()=>{
++      if(eraserEnabled){stopEraser();overviewStatus('Ластик выключен.');return;}
++      if(busyOverview()||eraserRequest||reverseSectionPending||pendingSectionEdit||!getState().selectedRoute)return;
++      if(correctionEnabled&&!stopCorrection())return;
++      stopReverseSections();overviewVisible=overviewEditing=false;overviewRoutes=[];
++      selection=hoverSection=null;popup.hidden=waitPopup.hidden=endpointPopup.hidden=true;
++      eraserEnabled=true;eraserRoute=getState().selectedRoute;eraserRevision='';heldOpen=true;syncExpansion();syncOverview();eraserSend('preview');draw();
++  };
++  eraserUndoButton.onclick=()=>{if(eraserEnabled&&eraserUndo&&!eraserRequest)eraserSend('undo');};
++  function updateEraser(){
++      if(getState().selectedRoute!==eraserRoute){
++          eraserRoute=getState().selectedRoute;eraserEnabled=false;eraserRevision='';eraserUndo=false;eraserCursor=null;eraserStroke=null;
++          if(eraserRequest){clearTimeout(eraserRequest.timer);eraserRequest=null;}
++      }
++      if(busyOverview()&&eraserEnabled)stopEraser();
++      syncEraser();
++  }
++  function eraserSweep(x,y){
++      const stroke=eraserStroke;if(!stroke)return;
++      const [ax,ay]=stroke.last,dx=x-ax,dy=y-ay,n=dx*dx+dy*dy;
++      screen.forEach(([px,py],i)=>{
++          const t=n?Math.max(0,Math.min(1,((px-ax)*dx+(py-ay)*dy)/n)):0;
++          if(Math.hypot(px-ax-dx*t,py-ay-dy*t)<=16)stroke.removed.add(i);
++      });
++      stroke.last=[x,y];eraserCursor=[x,y];draw();
++  }
++  function drawEraser(){
++      if(!eraserEnabled)return;
++      if(eraserStroke){ctx.save();ctx.fillStyle='#ff7777';for(const i of eraserStroke.removed){ctx.beginPath();ctx.arc(...screen[i],4,0,Math.PI*2);ctx.fill();}ctx.restore();}
++      if(eraserCursor){ctx.save();ctx.strokeStyle='#ff9999';ctx.fillStyle='#ff777722';ctx.lineWidth=2;ctx.beginPath();ctx.arc(...eraserCursor,16,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.restore();}
++  }
++  stage.addEventListener('pointerdown',e=>{
++      if(!eraserEnabled||e.target!==canvas||e.button!==0||e.shiftKey)return;
++      e.preventDefault();e.stopImmediatePropagation();
++      if(eraserRequest||!eraserRevision||busyOverview())return;
++      const [x,y]=position(e);eraserStroke={pointerId:e.pointerId,last:[x,y],removed:new Set(),path:getState().path};
++      canvas.setPointerCapture(e.pointerId);eraserSweep(x,y);syncEraser();
++  },true);
++  stage.addEventListener('pointermove',e=>{
++      if(!eraserEnabled||e.target!==canvas)return;
++      const [x,y]=position(e);eraserCursor=[x,y];
++      if(eraserStroke){e.preventDefault();e.stopImmediatePropagation();eraserSweep(x,y);}else draw();
++  },true);
++  stage.addEventListener('pointerup',e=>{
++      const stroke=eraserStroke;if(!stroke||e.pointerId!==stroke.pointerId||e.button!==0)return;
++      e.preventDefault();e.stopImmediatePropagation();eraserSweep(...position(e));
++      const indices=[...stroke.removed].sort((a,b)=>a-b);cancelEraserStroke();
++      if(!indices.length)return;
++      if(stroke.path!==getState().path){overviewStatus('Маршрут изменился. Повтори стирание.');return;}
++      if(stroke.path.length-indices.length<2){overviewStatus('Оставь минимум две точки маршрута. Стирание отменено.');return;}
++      const runs=[];let a=indices[0],b=a;
++      for(const i of indices.slice(1)){if(i===b+1)b=i;else{runs.push(a+'-'+b);a=b=i;}}
++      runs.push(a+'-'+b);eraserSend('save',runs.join(','));
++  },true);
++  stage.addEventListener('pointercancel',()=>{if(eraserStroke)cancelEraserStroke();},true);
++  canvas.addEventListener('lostpointercapture',()=>{if(eraserStroke)cancelEraserStroke();});
++  canvas.addEventListener('pointerleave',()=>{if(!eraserStroke){eraserCursor=null;draw();}});
++  canvas.addEventListener('wheel',e=>{if(eraserStroke){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,passive:false});
++  document.addEventListener('keydown',e=>{
++      if(!eraserEnabled)return;
++      if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(eraserStroke)cancelEraserStroke();else if(!eraserRequest)stopEraser();}
++      else if(eraserStroke&&(e.key==='Home'||e.key.startsWith('Arrow')||['+','=','-'].includes(e.key))){e.preventDefault();e.stopImmediatePropagation();}
++  },true);
++  window.addEventListener('blur',()=>{if(eraserStroke)cancelEraserStroke();});
++  window.addEventListener('resize',()=>{if(eraserStroke)cancelEraserStroke();});
++
+   function syncCorrection(){
+       const s=getState(),busy=s.playing||s.recording||s.gpsDriving;
+       correctionButton.setAttribute('aria-pressed',String(correctionEnabled));
+@@ -928,9 +1046,10 @@
+    }else if(overviewVisible&&overviewRoutes.length){markerLayer.style.visibility='hidden';endpointLayer.style.visibility='hidden';
+    }else{
+    markerLayer.style.visibility='';endpointLayer.style.visibility='';
+-  for(let i=0;i+1<p.length;i++){const a=screen[i],b=screen[i+1];if(Math.max(a[0],b[0])<0||Math.min(a[0],b[0])>width||Math.max(a[1],b[1])<0||Math.min(a[1],b[1])>height)continue;const highlight=hoverSection||selection;const selected=highlight&&i>=highlight.from&&i<=highlight.to;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);const customSpeed=p[i+1][2]>0||p[i+1][5]===-1;if(customSpeed||selected){ctx.strokeStyle=selected?'#ffffff':'#111820';ctx.lineWidth=selected?10:8;ctx.stroke();}ctx.strokeStyle=color(state.routeColor,p[i+1]);ctx.lineWidth=customSpeed?5:3;ctx.stroke();}
++  for(let i=0;i+1<p.length;i++){if(eraserStroke&&(eraserStroke.removed.has(i)||eraserStroke.removed.has(i+1)))continue;const a=screen[i],b=screen[i+1];if(Math.max(a[0],b[0])<0||Math.min(a[0],b[0])>width||Math.max(a[1],b[1])<0||Math.min(a[1],b[1])>height)continue;const highlight=hoverSection||selection;const selected=highlight&&i>=highlight.from&&i<=highlight.to;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);const customSpeed=p[i+1][2]>0||p[i+1][5]===-1;if(customSpeed||selected){ctx.strokeStyle=selected?'#ffffff':'#111820';ctx.lineWidth=selected?10:8;ctx.stroke();}ctx.strokeStyle=color(state.routeColor,p[i+1]);ctx.lineWidth=customSpeed?5:3;ctx.stroke();}
+   drawWaitMarkers();drawEndpoints();drawReverseSectionLabels();}}
+      // Endpoints are clickable flag blips above the canvas.
++  drawEraser();
+   if(state.connected){const car=project(state.position);ctx.fillStyle='#fff';ctx.strokeStyle='#111';ctx.lineWidth=2;ctx.beginPath();ctx.arc(...car,5,0,Math.PI*2);ctx.fill();ctx.stroke();}
+  }
+  function nearest(x,y){let best=-1,gap=22;for(let i=0;i+1<screen.length;i++){const a=screen[i],b=screen[i+1],dx=b[0]-a[0],dy=b[1]-a[1],n=dx*dx+dy*dy,t=n?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/n)):0,d=Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);if(d<gap){gap=d;best=i;}}return best;}
+@@ -973,7 +1092,7 @@
+   const values=p.slice(from+1,to+2),first=values[0],sameSpeed=values.every(q=>Math.abs((q[2]||0)-(first[2]||0))<.01),sameIgnore=values.every(q=>Boolean(q[3])===Boolean(first[3]));$('section-speed').value=sameSpeed?Math.round((first[2]||0)*100)/100:'';$('section-obstacles').value=sameIgnore?(first[3]?'1':'0'):'mixed';displayBraking(values.every(q=>Boolean(q[4])===Boolean(first[4]))&&Boolean(first[4]));noBrakeSwitch.disabled=disabled;$('section-feedback').textContent='';
+   drawSectionPreview();
+  }
+- function update(){updateMapJoin();updateOverview();updateCorrection();updateReverseSections();const state=getState(),next=state.gpsDriving?'gps':state.selectedRoute+'|'+state.path.length;if(key!==next){if(pendingSectionEdit){clearTimeout(pendingSectionEdit.timer);pendingSectionEdit=null;}dismissBraking();brakingSaving=false;key=next;selection=null;hoverSection=null;framedSection=null;popup.hidden=true;waitPopup.hidden=true;endpointPopup.hidden=true;selectedWait=null;pendingFit=!correctionEnabled;showSelection();}else $('section-editor').disabled=Boolean(pendingSectionEdit)||state.playing||state.recording||!selection||!state.selectedRoute;
++ function update(){updateMapJoin();updateOverview();updateCorrection();updateReverseSections();updateEraser();const state=getState(),next=state.gpsDriving?'gps':state.selectedRoute+'|'+state.path.length;if(key!==next){if(pendingSectionEdit){clearTimeout(pendingSectionEdit.timer);pendingSectionEdit=null;}dismissBraking();brakingSaving=false;key=next;selection=null;hoverSection=null;framedSection=null;popup.hidden=true;waitPopup.hidden=true;endpointPopup.hidden=true;selectedWait=null;pendingFit=!correctionEnabled&&!eraserEnabled;showSelection();}else $('section-editor').disabled=eraserEnabled||Boolean(pendingSectionEdit)||state.playing||state.recording||!selection||!state.selectedRoute;
+   if($('wait-feedback').dataset.pending==='1'&&(state.message==='Настройки объекта ожидания сохранены.'||state.message?.startsWith('Не удалось'))){$('wait-feedback').textContent=state.message;$('wait-feedback').dataset.pending='0';}
+      if($('endpoint-feedback').dataset.pending==='1'&&(state.message==='Настройки финиша сохранены.'||state.message.indexOf('Не удалось сохранить настройки финиша.')===0)){
+       $('endpoint-feedback').textContent=state.message;$('endpoint-feedback').dataset.pending='0';
+@@ -1123,5 +1242,5 @@
+  }
+  $('section-apply').onclick=()=>apply(false);$('section-reset').onclick=()=>apply(true);
+  MapFrame.observe(draw);
+- return {draw,update,project,stopReverseSections,receiveReverseSection,receiveSectionEdit,beginMapJoin,receiveMapJoin,receiveAllRoutes,receiveRouteChain,receiveCorrection,cancelMapJoin,select(from,to){selection={from,to};showSelection();draw();},get selection(){return selection;},get view(){return view;},color};
++ return {draw,update,project,stopEraser,receiveErased,stopReverseSections,receiveReverseSection,receiveSectionEdit,beginMapJoin,receiveMapJoin,receiveAllRoutes,receiveRouteChain,receiveCorrection,cancelMapJoin,select(from,to){selection={from,to};showSelection();draw();},get selection(){return selection;},get view(){return view;},color};
+ }};
