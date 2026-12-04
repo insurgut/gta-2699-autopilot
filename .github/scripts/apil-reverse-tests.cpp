@@ -9,7 +9,7 @@
 #include <cassert>
 #include <iostream>
 
-static bool near(float a,float b){return std::abs(a-b)<.001f;}
+static bool closeEnough(float a,float b){return std::abs(a-b)<.001f;}
 int main(){
     std::vector<Point> source{{0,0,10,20},{20,0,10,20},{40,0,10,20},{80,0,10,20}};
     for(auto& p:source){p.facingX=1;p.facingY=0;}
@@ -21,24 +21,24 @@ int main(){
     assert(expandReverseManeuvers(marked,expanded));
     assert(expanded.size()==6&&source.size()==4&&marked.size()==4);
     assert(expanded[1].maneuverLeg==3&&!expanded[1].noRecordedBraking&&!expanded[1].ignoreObstacles);
-    assert(expanded[2].maneuverLeg==1&&expanded[2].direction==-1&&near(expanded[2].x,15));
-    assert(expanded[3].maneuverLeg==2&&expanded[3].direction==1&&near(expanded[3].x,20));
+    assert(expanded[2].maneuverLeg==1&&expanded[2].direction==-1&&closeEnough(expanded[2].x,15));
+    assert(expanded[3].maneuverLeg==2&&expanded[3].direction==1&&closeEnough(expanded[3].x,20));
     assert(expanded[2].speedLimit==1.5f&&expanded[3].speedLimit==1.5f);
     assert(nextStop(expanded,1)==1&&nextStop(expanded,2)==2&&nextStop(expanded,3)==3);
     assert(nextStop(expanded,4)==SIZE_MAX);
     assert(straightManeuverEdge(expanded,1)&&straightManeuverEdge(expanded,2));
     assert(!straightManeuverEdge(expanded,3));
     auto reverse=gearDriveOutput(expanded,1,{18,0,10,0},1,0,1,20,-1,2);
-    assert(reverse.segment==1&&near(reverse.steering,0)&&reverse.targetSpeed<=1.5f&&!reverse.arrived);
+    assert(reverse.segment==1&&closeEnough(reverse.steering,0)&&reverse.targetSpeed<=1.5f&&!reverse.arrived);
     auto before=gearDriveOutput(expanded,1,{15.6f,0,10,0},1,0,.4f,20,-1,2);
     assert(!before.arrived&&before.targetSpeed>0);
     auto reached=gearDriveOutput(expanded,1,{15.2f,0,10,0},1,0,.1f,20,-1,2);
     assert(reached.arrived);
     auto forward=gearDriveOutput(expanded,2,{17,0,10,0},1,0,1,20,1,3);
-    assert(forward.segment==2&&near(forward.steering,0)&&forward.targetSpeed<=1.5f);
+    assert(forward.segment==2&&closeEnough(forward.steering,0)&&forward.targetSpeed<=1.5f);
     assert(rebaseReverseManeuver(expanded,1,{20.2f,.1f,10,0},0,1));
-    assert(near(expanded[2].x,20.2f)&&near(expanded[2].y,-4.9f));
-    assert(near(expanded[3].x,20.2f)&&near(expanded[3].y,.1f));
+    assert(closeEnough(expanded[2].x,20.2f)&&closeEnough(expanded[2].y,-4.9f));
+    assert(closeEnough(expanded[3].x,20.2f)&&closeEnough(expanded[3].y,.1f));
     assert(!rebaseReverseManeuver(expanded,0,{0,0,10,0},1,0));
     RadarBox waiting{20,0,10,1,0,1,1,1,WAIT_OBJECT};
     assert(suppressWaitingStops(expanded,0,&waiting,1)==0);
@@ -77,7 +77,7 @@ int main(){
     source[1].enterCount=2;source[1].waitMs=1200;source[1].reverseMeters=7;
     std::vector<Point> inserted;
     assert(setReverseManeuver(source,0,.5f,3,inserted,at)&&at==1&&inserted.size()==5);
-    assert(near(inserted[1].x,10)&&inserted[1].reverseMeters==3&&inserted[1].enterCount==0&&inserted[1].waitMs==0);
+    assert(closeEnough(inserted[1].x,10)&&inserted[1].reverseMeters==3&&inserted[1].enterCount==0&&inserted[1].waitMs==0);
     assert(inserted[2].reverseMeters==7&&inserted[2].enterCount==2&&inserted[2].waitMs==1200);
     assert(!setReverseManeuver(source,0,.5f,0,inserted,at));
     assert(!setReverseManeuver(source,0,0,.5f,inserted,at));
@@ -107,7 +107,7 @@ int main(){
     assert(setReverseManeuver(source,0,1,0,marked,at));assert(!hasReverseManeuvers(marked));
     for(float meters:{1.f,1.5f,5.f,20.f,100.f}){
         assert(setReverseManeuver(old,0,1,meters,marked,at));assert(expandReverseManeuvers(marked,expanded));
-        assert(near(distance(expanded[1],expanded[2]),meters));assert(near(distance(expanded[2],expanded[3]),meters));
+        assert(closeEnough(distance(expanded[1],expanded[2]),meters));assert(closeEnough(distance(expanded[2],expanded[3]),meters));
     }
     std::filesystem::remove_all(directory);
     std::cout<<"Reverse maneuver: persistence, insertion, straight back/return, gear stops, precision, obstacles and metadata checks passed\n";
