@@ -50,6 +50,30 @@ int main(){
     NavigationScene blocked(&blocker,1,10,.4f,1);
     assert(!blocked.routeClear(car,expanded,1,2,10));
 
+    // Exercise the existing route follower through the complete stop / reverse /
+    // stop / return / stop sequence, including the overlapping route geometry.
+    assert(expandReverseManeuvers(marked,expanded));
+    Point simulated{0,0,10,0};size_t segment=0,stopAt=nextStop(expanded,1);
+    unsigned stops=0,reverseSteps=0;float reverseOrigin=0,reverseEnd=0;
+    for(unsigned tick=0;tick<20000&&!(stops==3&&simulated.x>40);++tick){
+        const int gear=expanded[std::min(segment+1,expanded.size()-1)].direction;
+        auto output=gearDriveOutput(expanded,segment,simulated,1,0,simulated.speed,10,gear,stopAt,true,4,1.5f);
+        segment=output.segment;
+        if(output.arrived){
+            assert(stopAt<expanded.size());
+            simulated.speed=0;
+            if(stops==0){reverseOrigin=simulated.x;assert(rebaseReverseManeuver(expanded,stopAt,simulated,1,0));}
+            if(stops==1)reverseEnd=simulated.x;
+            if(stops==2)assert(std::abs(simulated.x-reverseOrigin)<.36f);
+            ++stops;segment=stopAt;stopAt=nextStop(expanded,stopAt+1);continue;
+        }
+        simulated.speed=output.targetSpeed;
+        simulated.x+=float(gear)*simulated.speed*.03f;
+        if(gear<0)++reverseSteps;
+    }
+    assert(stops==3&&reverseSteps>0&&simulated.x>40);
+    assert(std::abs(reverseOrigin-reverseEnd-5)<.36f);
+
     source[1].enterCount=2;source[1].waitMs=1200;source[1].reverseMeters=7;
     std::vector<Point> inserted;
     assert(setReverseManeuver(source,0,.5f,3,inserted,at)&&at==1&&inserted.size()==5);
@@ -65,6 +89,11 @@ int main(){
     assert(correctionGeometryStamp(source)!=correctionGeometryStamp(marked));
     auto reversed=returnRoute(source);
     assert(std::count_if(reversed.begin(),reversed.end(),[](const Point& p){return p.reverseMeters>0;})==1);
+    std::vector<Point> prefix{source[0],source[1]},suffix{source[1],source[2]},joined;
+    suffix[0].reverseMeters=8;
+    assert(!mergeRoutePoints(prefix,suffix,joined));
+    suffix[0].reverseMeters=7;
+    assert(mergeRoutePoints(prefix,suffix,joined)&&joined[1].reverseMeters==7);
 
     auto directory=std::filesystem::temp_directory_path()/
         ("apil-reverse-tests-"+std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()));
