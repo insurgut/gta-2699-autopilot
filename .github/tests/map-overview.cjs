@@ -7,7 +7,7 @@ const path=require('node:path');
  const page=await browser.newPage({viewport:{width:1280,height:1000}});
  const errors=[];page.on('pageerror',e=>errors.push(e.message));
  await page.addInitScript(()=>{
-   const point=(x,y=0)=>[x,y,0,1,0,0];
+   const point=(x,y=0)=>[x,y,0,1,0,0,0];
    window.testRoutes=Array.from({length:10},(_,i)=>({id:'r'+i,name:'Маршрут '+i,color:['#60aaff','#ffb54d','#63e6a0'][i%3],
      points:[point(i*100),point((i+1)*100),point((i+2)*100)]}));
    testRoutes.push({id:'far',name:'Другая дорога',color:'#f55',points:[point(0,100),point(100,100),point(200,100)]});
@@ -37,7 +37,7 @@ const path=require('node:path');
  const count=()=>page.evaluate(()=>commands.filter(x=>x.startsWith('route|mergeChain|')).length);
  const label=n=>String.fromCharCode(65+n*2)+'→'+String.fromCharCode(66+n*2);
  await show.click();
- await page.waitForFunction(()=>document.querySelector('.route-overview-toolbar [role=status]').textContent.includes('11'));
+ await page.waitForFunction(()=>document.querySelector('.route-overview-toolbar [role=status]').textContent.includes('11'),null,{timeout:3000});
  async function clickWorld(x,y=0){
    const canvas=page.locator('#route-canvas');await canvas.scrollIntoViewIfNeeded();await canvas.press('Home');
    await page.waitForTimeout(180);
