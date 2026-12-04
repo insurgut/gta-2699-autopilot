@@ -49,6 +49,10 @@ int main(){
     RadarBox blocker{20.2f,-2.5f,10,0,1,.6f,.6f,1,0};
     NavigationScene blocked(&blocker,1,10,.4f,1);
     assert(!blocked.routeClear(car,expanded,1,2,10));
+    levelStraightManeuverEdge(expanded,1,12);
+    auto grade=gearDriveOutput(expanded,1,{20.2f,-1,12,0},0,1,1,20,-1,2);
+    assert(grade.error<.01f&&!grade.arrived);
+    assert(marked[1].z==10);
 
     // Exercise the existing route follower through the complete stop / reverse /
     // stop / return / stop sequence, including the overlapping route geometry.

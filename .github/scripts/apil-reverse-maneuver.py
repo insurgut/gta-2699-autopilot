@@ -59,7 +59,7 @@ patch('src/driving.hpp','finalDist<(stopAt<r.size()?1.8f:3.0f)', 'finalDist<(pre
 path='src/controller.cpp'
 patch(path,'#include "route_actions.hpp"','#include "route_actions.hpp"\n#include "reverse_maneuver.hpp"')
 patch(path,'        if(!joinStaging){\n            auto canonical=',
-      '        if(!joinStaging&&!hasReverseManeuvers(activeRoute)){\n            auto canonical=')
+      '        if(!joinStaging&&!hasReverseManeuvers(activeRoute)&&!hasReverseManeuvers(playbackRoute)){\n            auto canonical=')
 patch(path,'    routeActions.reset();segment=0;pendingStop=nextStop(activeRoute,1);',
 '''    if(!gpsDriving&&hasReverseManeuvers(activeRoute)){
         if(!radarEnabled()){stop(L"Для манёвров задним ходом включи проверку препятствий.");return;}
@@ -82,6 +82,7 @@ patch(path,'    if(mode==Mode::Drive&&!yieldingTraffic){',
     if(mode==Mode::Drive&&!yieldingTraffic){''')
 patch(path,'        const float lookLimit=gpsDriving?11.5f:65.0f;',
 '''        const bool straightManeuver=!gpsDriving&&straightManeuverEdge(activeRoute,segment);
+        if(straightManeuver)levelStraightManeuverEdge(activeRoute,segment,sample.position.z);
         const float lookLimit=straightManeuver?4.0f:gpsDriving?11.5f:65.0f;''')
 patch(path,'const float braking=gpsDriving?gpsBrakeModel.planningDeceleration():4.5f;',
       'const float braking=straightManeuver?1.5f:gpsDriving?gpsBrakeModel.planningDeceleration():4.5f;')

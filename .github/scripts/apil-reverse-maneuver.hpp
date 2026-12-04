@@ -72,3 +72,9 @@ inline bool rebaseReverseManeuver(std::vector<Point>& points,size_t at,Point car
 inline bool straightManeuverEdge(const std::vector<Point>& points,size_t segment){
     return segment+1<points.size()&&(points[segment+1].maneuverLeg==1||points[segment+1].maneuverLeg==2);
 }
+// The game supplies the live ground height. A synthetic straight leg has no
+// sampled road elevations, so track its XY line at the car's current height.
+inline void levelStraightManeuverEdge(std::vector<Point>& points,size_t segment,float height){
+    if(!straightManeuverEdge(points,segment)||!std::isfinite(height))return;
+    points[segment].z=points[segment+1].z=height;
+}
