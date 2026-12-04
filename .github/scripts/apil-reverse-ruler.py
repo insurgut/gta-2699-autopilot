@@ -40,6 +40,9 @@ patch(path,'        output.targetSpeed=speedDemand.update(now,output.targetSpeed
 '''        if(straightManeuver&&!avoidance.blocked)traceSpeedReason=driveDirection<0?L"Прямой отъезд назад":L"Прямой возврат на маршрут";
         if(straightManeuver){speedDemand.reset();output.targetSpeed=requestedTarget;}
         else output.targetSpeed=speedDemand.update(now,output.targetSpeed,speed,gpsDriving||smartEnabled(improvements.anticipatorySpeed));''')
+patch(path,'            if(forwardDetour.active()){predictionPath.push_back(point());',
+'''            if(straightManeuver){predictionPath={point(),activeRoute[segment+1]};path=&predictionPath;start=0;}
+            else if(forwardDetour.active()){predictionPath.push_back(point());''')
 patch(path,'                const float brakeDuty=gpsDriving?gpsBrakeModel.brakeDuty(speed,output.targetSpeed):routeCruiseBrake.update(speed,requestedTarget,clearCruise);',
 '''                const auto dedicated=straightManeuver?maneuverPedals.update(driveDirection,speed,signedSpeed,requestedTarget,
                     straightManeuverGeometry(activeRoute,segment,point()).remaining,trafficRisk.entity!=0):ManeuverPedals{};
