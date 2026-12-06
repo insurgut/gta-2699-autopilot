@@ -25,6 +25,7 @@ on:
       - .github/scripts/apil-reverse*
       - .github/scripts/apil-overview-schema.py
       - .github/scripts/apil-route-eraser*
+      - .github/scripts/apil-action-departure*
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -115,6 +116,8 @@ jobs:
         run: python3 .github/scripts/apil-overview-schema.py
       - name: Apply APIL 0.2.29 reverse corridor and route eraser
         run: python3 .github/scripts/apil-route-eraser.py
+      - name: Apply APIL 0.2.30 purchase and sale departure fix
+        run: python3 .github/scripts/apil-action-departure.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -241,6 +244,18 @@ jobs:
         with:
           name: APIL-route-eraser-regression
           path: apil-build/dist/APIL-route-eraser-tests.exe
+          if-no-files-found: error
+      - name: Test purchase and sale departure
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I src src/action_departure_tests.cpp -o /tmp/apil-action-departure-tests
+          /tmp/apil-action-departure-tests
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/action_departure_tests.cpp -o dist/APIL-action-departure-tests.exe
+      - name: Upload Windows action departure regression test
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-action-departure-regression
+          path: apil-build/dist/APIL-action-departure-tests.exe
           if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build
