@@ -1,0 +1,328 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.30";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.30";
++inline constexpr char apilVersion[]="0.2.31";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.31";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -31,6 +31,7 @@
+ #include "loop_policy.hpp"
+ #include "physical_recovery.hpp"
+ #include "direct_rejoin.hpp"
++#include "local_route_rejoin.hpp"
+ #include "traffic_prediction.hpp"
+ #include "horn.hpp"
+ #include "flight_recorder.hpp"
+@@ -84,7 +85,7 @@
+ uint64_t plannedAt=0;
+ StallDetector stallDetector;HoldClock holdClock;
+ SlowdownConfirmation slowdown;PassageLearner passageLearner;std::vector<PassageObservation> observedPassages;
+-uint64_t lastLearning=0,lastBlockedCheck=0;bool blockedNeedsReposition=false;Point blockedOrigin{};
++uint64_t lastLearning=0,lastBlockedCheck=0;bool blockedNeedsReposition=false;bool localRouteRejoinPending=false;Point blockedOrigin{};
+ EscapePlan recovery;GridPoint recoveryGoal{},recoveryPrevious{},recoveryOrigin{};float recoveryProgress=0;uint64_t recoveryDeadline=0,recoveryLastMotion=0;unsigned recoveryAttempts=0;int resumeDirection=1;
+ size_t pendingStop=SIZE_MAX;uint64_t holdStarted=0;float lateralShift=0;int avoidanceLane=2;
+ HFONT font;DWORD pid=0;HANDLE mapping=nullptr,mutex=nullptr;Telemetry*shared=nullptr;
+@@ -167,7 +168,7 @@
+     const bool directionStop=pendingStop<activeRoute.size()&&pendingStop+1<activeRoute.size()&&
+         activeRoute[pendingStop].direction!=activeRoute[pendingStop+1].direction&&
+         routeActionInApproachRange(activeRoute,segment,point(),pendingStop,speed);
+-    const bool markedSection=!directionStop&&!gpsDriving&&mode!=Mode::Idle&&mode!=Mode::Record&&
++    const bool markedSection=!localRouteRejoinPending&&!directionStop&&!gpsDriving&&mode!=Mode::Idle&&mode!=Mode::Record&&
+         activeRoute.size()>1&&
+         activeRoute[std::min(segment+1,activeRoute.size()-1)].noRecordedBraking;
+     // Last line of defence: no APIL-generated Space/brake on marked sections.
+@@ -183,7 +184,7 @@
+ void cancelHorn(){hornPulse.update(GetTickCount64(),false,false);if(hornHeld)hornKey(false);}
+ void release(){cancelHorn();speedDemand.reset();routeCruiseBrake.reset();reverseRouteThrottle.reset();fullGasSince=0;traceGasDuty=traceBrakeDuty=0;for(size_t i=0;i<5;i++)outputKey(i,false);if(enterHeld)enterKey(false);enterQueued=0;enterDeadline=0;}
+ void appendEvent(const wchar_t*reason)noexcept;
+-void stop(const wchar_t*text){if(gpsDriving){gpsMarkerSuppressed=true;gpsSuppressedGoal=gpsGoal;++routeVisualRevision;}gpsDriving=false;gpsPreviewLine.clear();overlay.gpsPrediction({},1);gpsSerial=0;gpsChannel.command(GetTickCount64(),false,false,1,{});overlay.cancelSelection();resumeRequested=false;joinStaging=false;requireNearbyStart=false;endpointRestartAt=0;seamlessLapEnd=seamlessCanonicalEnd=SIZE_MAX;seamlessCanonicalRoute.clear();trafficYield.reset();contactBackoff.reset();finishHold.reset();waitCycle.reset();appendEvent(text);release();mode=Mode::Idle;drivingVehicle=0;throttleSince=0;stallDetector.reset();holdClock.reset();slowdown.reset();passageLearner.reset();detour.clear();forwardDetour.reset();message=text;}
++void stop(const wchar_t*text){localRouteRejoinPending=false;if(gpsDriving){gpsMarkerSuppressed=true;gpsSuppressedGoal=gpsGoal;++routeVisualRevision;}gpsDriving=false;gpsPreviewLine.clear();overlay.gpsPrediction({},1);gpsSerial=0;gpsChannel.command(GetTickCount64(),false,false,1,{});overlay.cancelSelection();resumeRequested=false;joinStaging=false;requireNearbyStart=false;endpointRestartAt=0;seamlessLapEnd=seamlessCanonicalEnd=SIZE_MAX;seamlessCanonicalRoute.clear();trafficYield.reset();contactBackoff.reset();finishHold.reset();waitCycle.reset();appendEvent(text);release();mode=Mode::Idle;drivingVehicle=0;throttleSince=0;stallDetector.reset();holdClock.reset();slowdown.reset();passageLearner.reset();detour.clear();forwardDetour.reset();message=text;}
+ bool foreground(){DWORD f=0;GetWindowThreadProcessId(GetForegroundWindow(),&f);return pid&&f==pid;}
+ void holdHandbrake(){
+     if(!foreground()){release();return;}
+@@ -193,6 +194,7 @@
+ }
+ Point point(){float n=std::hypot(sample.forward.x,sample.forward.y);return {sample.position.x,sample.position.y,sample.position.z,speed,0,motionDirection,0,n>.01f?sample.forward.x/n:0,n>.01f?sample.forward.y/n:0,sample.ownHalfWidth,sample.ownHalfLength};}
+ void prepareLap(uint64_t now,const std::vector<Point>*initial=nullptr){
++    localRouteRejoinPending=false;
+     release();finishHold.reset();endpointRestartAt=0;sceneGate.reset();objectClearGate.reset();enterStall.reset();
+     ignoredTimedStops=0;stopRuleScene=0;waitCycle.reset();waitObservedSerial=0;
+     activeRoute=initial?*initial:playbackRoute;
+@@ -647,7 +649,7 @@
+             previous=p;lastSpeed=sample.sampleBeat;
+         }
+     }else{if(gpsDriving)gpsBrakeModel.sample(0,false);previousValid=false;speed=0;signedSpeed=0;}
+-    if(valid&&mode==Mode::Drive&&activeRoute.size()>1){size_t next=routePolicySegment(activeRoute,segment,point(),std::min(pendingStop,routeActions.next(activeRoute)));bool ignored=activeRoute[std::min(segment+1,activeRoute.size()-1)].ignoreObstacles,willIgnore=activeRoute[next+1].ignoreObstacles;if(!forwardDetour.active()||ignored||willIgnore){segment=next;if(willIgnore){forwardDetour.reset();detour.clear();}}}
++    if(valid&&mode==Mode::Drive&&activeRoute.size()>1){size_t next=routePolicySegment(activeRoute,segment,point(),std::min(pendingStop,routeActions.next(activeRoute)));bool ignored=activeRoute[std::min(segment+1,activeRoute.size()-1)].ignoreObstacles,willIgnore=activeRoute[next+1].ignoreObstacles;if(!forwardDetour.active()||(!localRouteRejoinPending&&(ignored||willIgnore))){segment=next;if(willIgnore&&!localRouteRejoinPending){forwardDetour.reset();detour.clear();}}}
+     // Seamless lap handoff: no Brake, Parked, handbrake or key release.
+     // Follow the short connector and then continue from the original start.
+     if(valid&&mode==Mode::Drive&&seamlessLapEnd!=SIZE_MAX&&
+@@ -830,7 +832,7 @@
+     if(mode==Mode::Drive&&activeRoute.size()>1)driveDirection=activeRoute[std::min(segment+1,activeRoute.size()-1)].direction;
+ 
+     size_t enterIndex=routeActions.next(activeRoute);bool enterApproachActive=false;
+-    if(enterIndex<activeRoute.size()&&enterIndex<=pendingStop&&(mode==Mode::Drive||mode==Mode::ObjectApproach||mode==Mode::ObjectWait)){
++    if(!localRouteRejoinPending&&enterIndex<activeRoute.size()&&enterIndex<=pendingStop&&(mode==Mode::Drive||mode==Mode::ObjectApproach||mode==Mode::ObjectWait)){
+         enterApproachActive=routeActionInApproachRange(activeRoute,segment,point(),enterIndex,speed);
+         if(enterApproachActive&&(mode==Mode::ObjectApproach||mode==Mode::ObjectWait))mode=Mode::Drive;
+     }
+@@ -951,7 +953,7 @@
+         NavigationScene scene(ignoringRouteObstacles()?nullptr:navigationBoxes.data(),ignoringRouteObstacles()?0:navigationBoxes.size(),sample.position.z,sample.ownHalfWidth,sample.ownHalfLength,sample.position.x,sample.position.y,true);
+         NavPose car{sample.position.x,sample.position.y,sample.position.z,std::atan2(fx,fy)};
+         if(enterApproachActive){
+-            detour.clear();forwardDetour.reset();auto target=activeRoute[enterIndex];auto approach=approachEnter(scene,car,target,speed);
++            localRouteRejoinPending=false;detour.clear();forwardDetour.reset();auto target=activeRoute[enterIndex];auto approach=approachEnter(scene,car,target,speed);
+             float dx=target.x-car.x,dy=target.y-car.y,angle=navAngle(std::atan2(dx,dy)-car.yaw);
+             if(enterIndex<=segment+1||approach.distance<3)output.steering=std::clamp(angle*1.45f,-1.0f,1.0f)*driveDirection;
+             else{auto corridor=scene.routeDistance(car,activeRoute,segment,enterIndex);approach.blocked=corridor.second;approach.remaining=std::max(0.0f,corridor.first-(corridor.second?.3f:.25f));approach.speedCap=std::min(4.0f,std::sqrt(4*approach.remaining));approach.ready=corridor.second&&approach.remaining<=.3f&&speed<=.35f;}
+@@ -970,25 +972,34 @@
+                 mode=Mode::EnterWait;holdHandbrake();enterStall.reset();lastMotion=now;motionOrigin=point();message=approach.blocked||stuck?L"Перед препятствием: нажимаю Enter и продолжаю после проверки проезда.":L"Центр машины у точки: нажимаю Enter.";
+             }
+         }else if(reverseSection&&radarEnabled()){
+-            enterStall.reset();forwardDetour.reset();detour.clear();
++            localRouteRejoinPending=false;enterStall.reset();forwardDetour.reset();detour.clear();
+             if(!scene.reverseRouteClear({car.x,car.y,car.z,std::atan2(sample.forward.x,sample.forward.y)},activeRoute,segment,pendingStop,std::clamp(4.f+speed*2,4.f,12.f))){
+                 avoidance.blocked=true;obstacleNearby=true;output.targetSpeed=0;
+                 message=L"Задний ход: жду освобождения записанной траектории.";
+             }else message=L"Следую выделенному участку маршрута задним ходом.";
+         }else if(radarEnabled()){
+-            enterStall.reset();size_t limit=std::min(activeRoute.size()-1,pendingStop);
++            enterStall.reset();size_t limit=std::min({activeRoute.size()-1,pendingStop,routeActions.next(activeRoute)});
+             auto follow=forwardDetour.follow(car,speed,scene,smartEnabled(improvements.anticipatorySpeed));
+-            if(forwardDetour.active()&&follow.valid&&follow.arrived){segment=std::min(forwardDetour.routeGoal?forwardDetour.routeGoal-1:0,activeRoute.size()-2);detour.clear();forwardDetour.reset();output=gearDriveOutput(activeRoute,segment,point(),sample.forward.x,sample.forward.y,speed,maximum(),driveDirection,pendingStop,!gpsDriving&&smartEnabled(improvements.anticipatorySpeed),lookLimit,braking);segment=output.segment;}
++            if(forwardDetour.active()&&follow.valid&&follow.arrived){segment=std::min(forwardDetour.routeGoal?forwardDetour.routeGoal-1:0,activeRoute.size()-2);localRouteRejoinPending=false;detour.clear();forwardDetour.reset();output=gearDriveOutput(activeRoute,segment,point(),sample.forward.x,sample.forward.y,speed,maximum(),driveDirection,pendingStop,!gpsDriving&&smartEnabled(improvements.anticipatorySpeed),lookLimit,braking);segment=output.segment;}
+             else if(forwardDetour.active()&&!follow.valid&&forwardDetour.replaceInvalid(now,false,follow.error,smartEnabled(improvements.stableDetour))){forwardDetour.path.clear();detour.clear();}
+             else if(forwardDetour.active()&&follow.valid)forwardDetour.replaceInvalid(now,true,follow.error);
+-            // Try a clear, shallow connector before stopping for a new global join.
+-            if(!forwardDetour.active()&&output.error>2.5f&&driveDirection>0&&scene.clear(car)&&!stallDetector.since){
+-                auto direct=directRejoin(scene,car,activeRoute,segment,limit,speed);
+-                if(!direct.path.empty()){auto goal=direct.path.back();forwardDetour.set(std::move(direct.path),direct.routeGoal,goal);message=L"Плавно возвращаюсь на маршрут по свободному прямому пути.";}
++            const float trackingError=output.error;
++            const auto rejoinAnchor=localRejoinAnchor(activeRoute,segment,point(),limit);
++            const bool displaced=!gpsDriving&&driveDirection>0&&output.error>2.5f&&rejoinAnchor.gap<=LOCAL_REJOIN_MAX_ERROR;
++            if(displaced)localRouteRejoinPending=true;
++            if(localRouteRejoinPending&&!forwardDetour.active())output.error=rejoinAnchor.gap;
++            if(localRouteRejoinPending&&!forwardDetour.active()&&trackingError<=1.5f)localRouteRejoinPending=false;
++            if(localRouteRejoinPending&&!forwardDetour.active()&&speed<=2.5f&&
++               freshTrafficScene&&sample.radarValid&&now-sample.radarBeat<400&&
++               (!forwardDetour.lastTry||now-forwardDetour.lastTry>=900)){
++                forwardDetour.lastTry=now;
++                auto rejoin=directRejoin(scene,car,activeRoute,rejoinAnchor.segment,limit,0);
++                if(rejoin.path.empty())rejoin=localRouteRejoin(scene,car,activeRoute,rejoinAnchor.segment,limit);
++                if(!rejoin.path.empty()){auto goal=rejoin.path.back();forwardDetour.set(std::move(rejoin.path),rejoin.routeGoal,goal);}
+             }
+             const float obstacleLook=std::clamp(8.0f+speed,8.0f,28.0f);
+             bool obstruction=forwardDetour.active()||!scene.routeClear(car,activeRoute,segment,limit,obstacleLook);obstacleNearby=obstruction;
+-            if(obstruction&&!forwardDetour.active()&&(!forwardDetour.lastTry||now-forwardDetour.lastTry>=700)){
++            if(obstruction&&!localRouteRejoinPending&&!forwardDetour.active()&&(!forwardDetour.lastTry||now-forwardDetour.lastTry>=700)){
+                 forwardDetour.lastTry=now;float arc=0;Point previousPoint=point();std::vector<size_t> goals;
+                 for(size_t i=segment+1;i<=limit&&i<=segment+100;i++){arc+=distance(previousPoint,activeRoute[i]);previousPoint=activeRoute[i];if(arc>30)break;if(arc>=10||i==limit)goals.push_back(i);}
+                 unsigned tried=0;for(auto it=goals.rbegin();it!=goals.rend()&&tried<3;){size_t index=*it;++tried;auto g=activeRoute[index];size_t before=index?index-1:0,after=std::min(index+1,activeRoute.size()-1);float gx=(activeRoute[after].x-activeRoute[before].x),gy=(activeRoute[after].y-activeRoute[before].y);
+@@ -999,11 +1010,11 @@
+             }
+             if(forwardDetour.active()){
+                 follow=forwardDetour.follow(car,speed,scene,smartEnabled(improvements.anticipatorySpeed));detour.clear();for(const auto&p:forwardDetour.path)detour.push_back({p.x,p.y,p.z});
+-                if(follow.valid){output.steering=follow.steering*driveDirection;output.targetSpeed=routeSpeedAheadCap(activeRoute,segment,point(),maximum(),navigationStop);output.error=follow.error;output.arrived=false;message=L"Следую найденной траектории объезда.";}
+-                else{avoidance.blocked=true;output.targetSpeed=0;}
+-            }else if(obstruction){avoidance.blocked=true;output.targetSpeed=0;}
++                if(follow.valid){output.steering=follow.steering*driveDirection;output.targetSpeed=detourTargetSpeed(routeSpeedAheadCap(activeRoute,segment,point(),maximum(),navigationStop),follow,localRouteRejoinPending);output.error=follow.error;output.arrived=false;message=localRouteRejoinPending?L"Возвращаюсь на текущий участок маршрута.":L"Следую найденной траектории объезда.";}
++                else{avoidance.blocked=true;output.targetSpeed=0;output.arrived=false;}
++            }else if(obstruction||localRouteRejoinPending){avoidance.blocked=true;output.targetSpeed=0;output.arrived=false;}
+             else{forwardDetour.reset();detour.clear();}
+-        }else{detour.clear();forwardDetour.reset();enterStall.reset();}
++        }else{localRouteRejoinPending=false;detour.clear();forwardDetour.reset();enterStall.reset();}
+         if(now-lastTraffic>=100){lastTraffic=now;std::vector<Point> predictionPath;const std::vector<Point>*path=&activeRoute;size_t start=segment;
+             if(reverseSection){predictionPath.push_back(point());for(size_t i=segment+1;i<activeRoute.size()&&i<=pendingStop;++i)predictionPath.push_back(activeRoute[i]);path=&predictionPath;start=0;}
+             else if(forwardDetour.active()){predictionPath.push_back(point());for(size_t i=forwardDetour.cursor+1;i<forwardDetour.path.size();i++){const auto&p=forwardDetour.path[i];predictionPath.push_back({p.x,p.y,p.z,0});}path=&predictionPath;start=0;}
+@@ -1047,19 +1058,24 @@
+         if(clearCruise)output.targetSpeed=requestedTarget;
+         traceTarget=output.targetSpeed;traceSteer=output.steering;traceError=output.error;
+         if(routeSpeedCap(activeRoute,segment,maximum())<=0)emergency(L"Неправильная скорость. Управление отключено.");
+-        else if(output.error>((forwardDetour.active()||forwardDetour.routeGoal)?35.0f:12.0f)){markFlight(now,"route tracking lost");if(gpsDriving){holdHandbrake();detour.clear();forwardDetour.reset();message=L"GPS: жду пересчёт дороги GTA.";}else {routeManuallySelected=true;stop(L"Маршрут потерян. Соседние участки не выбираются автоматически. Выбери продолжение через End.");}}
++        else if(output.error>(localRouteRejoinPending?LOCAL_REJOIN_MAX_ERROR:forwardDetour.active()?35.f:12.f)){markFlight(now,"route tracking lost");if(gpsDriving){holdHandbrake();detour.clear();forwardDetour.reset();message=L"GPS: жду пересчёт дороги GTA.";}else {routeManuallySelected=true;stop(L"Маршрут потерян. Соседние участки не выбираются автоматически. Выбери продолжение через End.");}}
+         else if(output.arrived){mode=pendingStop<activeRoute.size()-1?Mode::Hold:Mode::Brake;holdStarted=0;holdClock.reset();stallDetector.reset();deadline=now+3500;release();}
+         else {
+             if(distance(point(),motionOrigin)>1){lastMotion=now;motionOrigin=point();if(!obstacleNearby)recoveryAttempts=0;}
+             if(avoidance.blocked){
+                 markFlight(now,"corridor blocked");lastMotion=now;
+-                holdHandbrake();
+-                stallDetector.reset();if(!enterApproachActive){message=L"Проезд перекрыт: проверяю безопасную траекторию. Ручник включён.";
++                if(localRouteRejoinPending&&driveDirection>0){
++                    for(size_t i:{size_t(0),size_t(2),size_t(3)})outputKey(i,false);
++                    outputKey(1,speed>.35f);outputKey(4,speed<=.35f);
++                    message=speed>2.5f?L"Снижаю скорость перед возвратом на маршрут.":L"Проверяю свободный подъезд к текущему участку маршрута.";
++                }else holdHandbrake();
++                stallDetector.reset();if(!enterApproachActive&&!localRouteRejoinPending){message=L"Проезд перекрыт: проверяю безопасную траекторию. Ручник включён.";
+                 bool closeToObstacle=!scene.clear(car)||corridorObjectDistance(car.x,car.y,car.z,fx,fy,boxes.data(),count,sample.ownHalfWidth,sample.ownHalfLength,3,false)<1;
+                 if(!reverseSection&&smartEnabled(improvements.autoRecovery)&&contactBackoff.update(now,closeToObstacle,speed)){size_t goalIndex=std::min(segment+4,activeRoute.size()-1);auto goal=activeRoute[goalIndex];recoveryGoal={goal.x,goal.y,goal.z};resumeDirection=driveDirection;mode=Mode::RecoveryBrake;recoveryDeadline=now+4000;contactBackoff.reset();}
+             }}else contactBackoff.reset();
+             if(!avoidance.blocked&&now-lastMotion>12000){
+                 if(gpsDriving)stop(L"GPS отключён: автомобиль не движется.");
++                else if(localRouteRejoinPending){forwardDetour.path.clear();forwardDetour.lastTry=0;lastMotion=now;}
+                 else blockedWait(L"Нет движения: проверяю путь, маршрут сохранён для продолжения.");
+             }
+             else if(mode==Mode::Drive&&!avoidance.blocked){
+@@ -1086,7 +1102,8 @@
+                 if(!ok)emergency(L"Windows не приняла команды клавиш. Проверь одинаковые права запуска.");
+                 if(mode==Mode::Drive&&stallDetector.update(now,sample.position.x,sample.position.y,speed,throttle,true)){
+                     stallDetector.reset();throttleSince=0;release();
+-                    if(reverseSection)emergency(L"Задний ход остановился. Проверь положение грузовика на траектории.");
++                    if(localRouteRejoinPending&&!reverseSection){forwardDetour.path.clear();forwardDetour.lastTry=0;lastMotion=now;message=L"Повторно проверяю возврат на маршрут.";}
++                    else if(reverseSection)emergency(L"Задний ход остановился. Проверь положение грузовика на траектории.");
+                     else if(smartEnabled(improvements.autoRecovery)&&radarEnabled()&&sample.radarValid&&grid.complete){
+                         size_t goalIndex=std::min(std::min(segment+4,activeRoute.size()-1),pendingStop);auto goal=activeRoute[goalIndex];
+                         recoveryGoal={goal.x,goal.y,goal.z};resumeDirection=driveDirection;mode=Mode::RecoveryBrake;recoveryDeadline=now+4000;
+--- /dev/null
++++ b/src/local_route_rejoin.hpp
+@@ -0,0 +1,56 @@
++#pragma once
++#include "direct_rejoin.hpp"
++#include "route_progress_lock.hpp"
++constexpr float LOCAL_REJOIN_MAX_ERROR=25.f;
++constexpr float LOCAL_REJOIN_SPEED=4.f;
++struct LocalRejoinAnchor {size_t segment=0;float gap=1e9f;};
++inline LocalRejoinAnchor localRejoinAnchor(const std::vector<Point>& route,size_t from,Point car,size_t limit){
++    LocalRejoinAnchor best;
++    if(route.size()<2||from>=route.size()-1)return best;
++    limit=std::min(limit,route.size()-1);best.segment=from;
++    const float heading=std::atan2(route[from+1].x-route[from].x,route[from+1].y-route[from].y);
++    float arc=0;
++    for(size_t i=from;i<limit&&i<from+256;++i){
++        if(i>from&&(route[i].enterCount||(route[i].waitMs>=500&&!route[i].noRecordedBraking)))break;
++        if(route[i+1].direction<0)break;
++        const auto projection=projectRouteEdge(route[i],route[i+1],car);
++        const float turn=std::atan2(route[i+1].x-route[i].x,route[i+1].y-route[i].y);
++        if(projection.length>.05f&&std::abs(navAngle(turn-heading))>1.1f)break;
++        if(projection.gap<best.gap){best={i,projection.gap};}
++        arc+=projection.length;if(arc>120)break;
++    }
++    return best;
++}
++inline DirectRejoin localRouteRejoin(const NavigationScene& scene,NavPose car,
++    const std::vector<Point>& route,size_t from,size_t limit){
++    DirectRejoin result;
++    if(route.size()<2||from>=route.size()-1||!scene.clear(car))return result;
++    limit=std::min(limit,route.size()-1);
++    if(from>=limit||route[from+1].direction<0)return result;
++    if(projectRouteEdge(route[from],route[from+1],{car.x,car.y,car.z,0}).gap>LOCAL_REJOIN_MAX_ERROR)return result;
++    std::vector<size_t> goals;float arc=0;
++    for(size_t i=from+1;i<=limit&&i<=from+128;++i){
++        if(route[i].direction<0)break;
++        arc+=distance(route[i-1],route[i]);if(arc>40)break;
++        const auto& q=route[i];const float gap=std::hypot(q.x-car.x,q.y-car.y);
++        if(gap>=6&&gap<=40&&std::abs(q.z-car.z)<=1.5f&&(arc>=12||i==limit))goals.push_back(i);
++        // Never skip an unconsumed action, timed stop, or gear-change boundary.
++        if(q.enterCount||(q.waitMs>=500&&!q.noRecordedBraking)||(i+1<route.size()&&q.direction!=route[i+1].direction))break;
++    }
++    unsigned tried=0;size_t last=SIZE_MAX;
++    for(auto it=goals.rbegin();it!=goals.rend()&&tried<3;++it){
++        const size_t i=*it;const auto& q=route[i];
++        if(last!=SIZE_MAX&&distance(q,route[last])<5)continue;
++        last=i;++tried;
++        const auto& prev=route[i-1];const float dx=q.x-prev.x,dy=q.y-prev.y;
++        if(std::hypot(dx,dy)<.05f)continue;
++        NavPose goal{q.x,q.y,q.z,std::atan2(dx,dy)};
++        if(std::abs(navAngle(goal.yaw-car.yaw))>1.75f)continue;
++        auto path=planForward(scene,car,goal,9000,45,50);
++        if(!path.empty())return {std::move(path),i};
++    }
++    return result;
++}
++inline float detourTargetSpeed(float routeCap,const DetourFollow& follow,bool rejoining){
++    return std::min({routeCap,follow.speedCap,rejoining?LOCAL_REJOIN_SPEED:30.f/3.6f});
++}
+--- /dev/null
++++ b/src/local_route_rejoin_tests.cpp
+@@ -0,0 +1,67 @@
++#include "local_route_rejoin.hpp"
++#include "route_actions.hpp"
++#include <cassert>
++#include <iostream>
++
++static DirectRejoin rejoin(const NavigationScene& scene,NavPose car,const std::vector<Point>& route,size_t from,size_t limit){
++    auto anchor=localRejoinAnchor(route,from,{car.x,car.y,car.z,0},limit);
++    auto result=directRejoin(scene,car,route,anchor.segment,limit,0);
++    if(result.path.empty())result=localRouteRejoin(scene,car,route,anchor.segment,limit);
++    return result;
++}
++static void driveBack(const NavigationScene& scene,NavPose car,const DirectRejoin& plan){
++    assert(!plan.path.empty());ForwardDetour nav;nav.set(plan.path,plan.routeGoal,plan.path.back());
++    float speed=0;bool arrived=false;
++    for(unsigned frame=0;frame<10000;++frame){
++        auto f=nav.follow(car,speed,scene,false);assert(f.valid);
++        if(f.arrived){arrived=true;break;}
++        const float target=detourTargetSpeed(100,f,true);assert(target<=LOCAL_REJOIN_SPEED&&target<=f.speedCap);
++        speed=std::max(0.f,speed+std::clamp((target-speed)*2,-4.f,2.f)*.02f);
++        const auto previous=car;float wb=std::clamp(scene.halfLength*1.15f,2.2f,4.5f);
++        car.yaw=navAngle(car.yaw+std::tan(f.steering*.55f)/wb*speed*.02f);
++        car.x+=std::sin(car.yaw)*speed*.02f;car.y+=std::cos(car.yaw)*speed*.02f;
++        assert(scene.edge(previous,car));
++    }
++    assert(arrived);
++}
++int main(int argc,char** argv){
++    if(argc==3){
++        std::vector<Point> route;assert(loadRoute(argv[1],route));
++        std::ifstream input(argv[2]);NavPose car;float w=0,l=0;size_t from=0,count=0;
++        assert(input>>car.x>>car.y>>car.z>>car.yaw>>w>>l>>from>>count);
++        std::vector<RadarBox> boxes(count);for(auto& b:boxes)assert(input>>b.x>>b.y>>b.z>>b.fx>>b.fy>>b.halfWidth>>b.halfLength>>b.halfHeight>>b.passability);
++        NavigationScene scene(boxes.data(),boxes.size(),car.z,w,l);RouteActions actions;actions.cursor=from;
++        const size_t limit=std::min(nextStop(route,from+1),actions.next(route));
++        auto anchor=localRejoinAnchor(route,from,{car.x,car.y,car.z,0},limit);
++        auto plan=rejoin(scene,car,route,from,limit);
++        std::cout<<"Replay anchor="<<anchor.segment<<" gap="<<anchor.gap<<" path="<<plan.path.size()<<" goal="<<plan.routeGoal<<"\n";
++        assert(!plan.path.empty()&&plan.routeGoal<=limit);driveBack(scene,car,plan);
++        std::cout<<"Recorded departure and return passed\n";return 0;
++    }
++    std::vector<Point> route;for(int y=0;y<=180;y+=2)route.push_back({0,float(y),0,20});
++    NavigationScene free(nullptr,0,0,1.56f,5.52f);
++    // The shallow direct connector rejects a 13 m lateral departure. A low
++    // speed forward connector can recover without restarting the route.
++    NavPose car{13,6,0,.4f};assert(directRejoin(free,car,route,2,route.size()-1,0).path.empty());
++    auto plan=rejoin(free,car,route,2,route.size()-1);assert(!plan.path.empty());driveBack(free,car,plan);
++    // Controlled braking can advance the vehicle along the same strand while
++    // progress is locked. Search only forward before the next stop/action.
++    auto anchor=localRejoinAnchor(route,2,{13,65,0,0},route.size()-1);assert(anchor.segment>=30&&anchor.gap<=13.1f);
++    auto action=route;action[10].enterCount=1;
++    auto bounded=localRejoinAnchor(action,2,{13,65,0,0},action.size()-1);assert(bounded.segment<10);
++    auto near=rejoin(free,{6,0,0,0},action,0,10);assert(near.path.empty()||near.routeGoal<=10);
++    auto reverse=route;for(size_t i=10;i<reverse.size();++i)reverse[i].direction=-1;
++    assert(localRejoinAnchor(reverse,2,{13,65,0,0},reverse.size()-1).segment<9);
++    auto turn=route;for(size_t i=20;i<turn.size();++i){turn[i].x=float(i-20)*2;turn[i].y=40;}
++    assert(localRejoinAnchor(turn,2,{30,40,0,0},turn.size()-1).segment<20);
++    assert(localRouteRejoin(free,{30,4,0,0},route,2,route.size()-1).path.empty());
++    auto bridge=route;for(auto& p:bridge)p.z=10;
++    assert(localRouteRejoin(free,car,bridge,2,bridge.size()-1).path.empty());
++    RadarBox wall{0,16,1,1,0,1,70,2};NavigationScene blocked(&wall,1,0,1.56f,5.52f);
++    assert(rejoin(blocked,car,route,2,route.size()-1).path.empty());
++    assert(!rejoin(free,car,route,2,route.size()-1).path.empty()); // Retry after clearance.
++    DetourFollow follow;follow.speedCap=2;assert(detourTargetSpeed(80,follow,false)==2);
++    follow.speedCap=8;assert(detourTargetSpeed(80,follow,true)==4);
++    assert(detourTargetSpeed(1,follow,true)==1);
++    std::cout<<"PASS: local forward return, truck simulation, bounded ordered anchor, action/gear/turn limits, bridge/distance rejection, obstacle retry and detour speed caps\n";
++}
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.30',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.31',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.30</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.31</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
