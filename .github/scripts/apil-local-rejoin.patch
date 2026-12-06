@@ -117,9 +117,10 @@
              if(forwardDetour.active()){
                  follow=forwardDetour.follow(car,speed,scene,smartEnabled(improvements.anticipatorySpeed));detour.clear();for(const auto&p:forwardDetour.path)detour.push_back({p.x,p.y,p.z});
 -                if(follow.valid){output.steering=follow.steering*driveDirection;output.targetSpeed=routeSpeedAheadCap(activeRoute,segment,point(),maximum(),navigationStop);output.error=follow.error;output.arrived=false;message=L"Следую найденной траектории объезда.";}
-+                if(follow.valid){output.steering=follow.steering*driveDirection;output.targetSpeed=detourTargetSpeed(routeSpeedAheadCap(activeRoute,segment,point(),maximum(),navigationStop),follow,localRouteRejoinPending);output.error=follow.error;output.arrived=false;message=localRouteRejoinPending?L"Возвращаюсь на текущий участок маршрута.":L"Следую найденной траектории объезда.";}
-                 else{avoidance.blocked=true;output.targetSpeed=0;}
+-                else{avoidance.blocked=true;output.targetSpeed=0;}
 -            }else if(obstruction){avoidance.blocked=true;output.targetSpeed=0;}
++                if(follow.valid){output.steering=follow.steering*driveDirection;output.targetSpeed=detourTargetSpeed(routeSpeedAheadCap(activeRoute,segment,point(),maximum(),navigationStop),follow,localRouteRejoinPending);output.error=follow.error;output.arrived=false;message=localRouteRejoinPending?L"Возвращаюсь на текущий участок маршрута.":L"Следую найденной траектории объезда.";}
++                else{avoidance.blocked=true;output.targetSpeed=0;output.arrived=false;}
 +            }else if(obstruction||localRouteRejoinPending){avoidance.blocked=true;output.targetSpeed=0;output.arrived=false;}
              else{forwardDetour.reset();detour.clear();}
 -        }else{detour.clear();forwardDetour.reset();enterStall.reset();}
