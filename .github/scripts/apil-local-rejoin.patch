@@ -60,6 +60,15 @@
      // Seamless lap handoff: no Brake, Parked, handbrake or key release.
      // Follow the short connector and then continue from the original start.
      if(valid&&mode==Mode::Drive&&seamlessLapEnd!=SIZE_MAX&&
+@@ -830,7 +832,7 @@
+     if(mode==Mode::Drive&&activeRoute.size()>1)driveDirection=activeRoute[std::min(segment+1,activeRoute.size()-1)].direction;
+ 
+     size_t enterIndex=routeActions.next(activeRoute);bool enterApproachActive=false;
+-    if(enterIndex<activeRoute.size()&&enterIndex<=pendingStop&&(mode==Mode::Drive||mode==Mode::ObjectApproach||mode==Mode::ObjectWait)){
++    if(!localRouteRejoinPending&&enterIndex<activeRoute.size()&&enterIndex<=pendingStop&&(mode==Mode::Drive||mode==Mode::ObjectApproach||mode==Mode::ObjectWait)){
+         enterApproachActive=routeActionInApproachRange(activeRoute,segment,point(),enterIndex,speed);
+         if(enterApproachActive&&(mode==Mode::ObjectApproach||mode==Mode::ObjectWait))mode=Mode::Drive;
+     }
 @@ -951,7 +953,7 @@
          NavigationScene scene(ignoringRouteObstacles()?nullptr:navigationBoxes.data(),ignoringRouteObstacles()?0:navigationBoxes.size(),sample.position.z,sample.ownHalfWidth,sample.ownHalfLength,sample.position.x,sample.position.y,true);
          NavPose car{sample.position.x,sample.position.y,sample.position.z,std::atan2(fx,fy)};
