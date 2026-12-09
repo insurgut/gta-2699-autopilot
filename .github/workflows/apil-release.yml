@@ -27,6 +27,7 @@ on:
       - .github/scripts/apil-route-eraser*
       - .github/scripts/apil-action-departure*
       - .github/scripts/apil-local-rejoin*
+      - .github/scripts/apil-correction-replace*
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -121,6 +122,8 @@ jobs:
         run: python3 .github/scripts/apil-action-departure.py
       - name: Apply APIL 0.2.31 local route return and detour speed caps
         run: python3 .github/scripts/apil-local-rejoin.py
+      - name: Apply APIL 0.2.32 coincident route correction replacement
+        run: python3 .github/scripts/apil-correction-replace.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -271,6 +274,19 @@ jobs:
         with:
           name: APIL-local-rejoin-regression
           path: apil-build/dist/APIL-local-rejoin-tests.exe
+          if-no-files-found: error
+      - name: Test coincident route correction replacement
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I src src/correction_replace_tests.cpp -o /tmp/apil-correction-replace-tests
+          /tmp/apil-correction-replace-tests
+          APIL_SOURCE=. node ../.github/tests/correction-replace.cjs
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/correction_replace_tests.cpp -o dist/APIL-correction-replace-tests.exe
+      - name: Upload Windows correction replacement regression test
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-correction-replace-regression
+          path: apil-build/dist/APIL-correction-replace-tests.exe
           if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build

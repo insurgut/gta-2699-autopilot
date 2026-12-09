@@ -1,0 +1,524 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.31";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.31";
++inline constexpr char apilVersion[]="0.2.32";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.32";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1411,18 +1411,18 @@
+                 if(!routeEraseHistory.accepts(id,stamp)){reply(L"Стирание уже нельзя отменить: маршрут изменился.");return;}
+                 edited=routeEraseHistory.points;input=routeEraseHistory.input;
+             }else if(!number(parts[3],count)||count!=route.size()||!eraseRoutePoints(route,routeInputs,parts[5],edited,input)){
+-                reply(L"Нельзя стереть весь маршрут. Оставь минимум две точки.");return;
++                reply(L"Нельзя удалить весь маршрут. Оставь минимум две точки.");return;
+             }
+             const auto previous=route;const auto previousInput=routeInputs;
+             if(!routeCatalog.replaceGeometry(selectedRoute,edited,input)){
+-                reply(L"Не удалось сохранить стирание. Маршрут не изменён.");return;
++                reply(L"Не удалось сохранить удаление. Маршрут не изменён.");return;
+             }
+             routeInputs=routeCatalog.entries[selectedRoute].input;route=routeCatalog.entries[selectedRoute].points;applyRecordedPace();
+             if(undo)routeEraseHistory={};
+             else routeEraseHistory={id,correctionGeometryStamp(route),previous,previousInput};
+             routeManuallySelected=true;observedPassages.clear();grid.clear();detour.clear();forwardDetour.reset();lastGrid=0;
+             ++routeVisualRevision;
+-            message=undo?L"Последнее стирание отменено.":L"Выбранные точки маршрута стёрты и сохранены.";
++            message=undo?L"Последнее удаление отменено.":L"Участок маршрута удалён и сохранён.";
+             updateWebState();reply(L"");return;
+ 
+         }else if(parts.size()>=2&&parts[0]==L"reverseSection"&&parts[1]==L"save"){
+--- /dev/null
++++ b/src/correction_corridor.hpp
+@@ -0,0 +1,62 @@
++#pragma once
++#include "route.hpp"
++struct CorrectionMatch {bool found=false;float x=0,y=0,weight=0,gap=1e9f;};
++inline float corridorWeight(double arc,double center,double radius){
++    const double w=std::max(0.0,1-std::abs(arc-center)/radius);return w*w*(3-2*w);
++}
++// Repeated passes over the same physical corridor are one editable line.
++// A perpendicular crossing, another lane, or another elevation is separate.
++struct CorrectionCorridor {
++    struct Piece {Point a,b;double arc=0,length=0;};
++    std::vector<Piece> pieces;double center=0,radius=0;float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
++    static constexpr float width=1.5f,height=.5f;
++    CorrectionCorridor(const std::vector<Point>& points,const std::vector<double>& arcs,double at,double extent):center(at),radius(extent){
++        for(size_t i=0;i+1<points.size();++i){
++            const double length=arcs[i+1]-arcs[i];if(length<.0001f)continue;
++            double start=std::max(arcs[i],center-radius),end=std::min(arcs[i+1],center+radius);
++            if(end-start<.0001f)continue;
++            std::vector<double> cuts{start,end};
++            for(double offset:{-radius*.5,0.0,radius*.5})if(center+offset>start+.0001f&&center+offset<end-.0001f)cuts.push_back(center+offset);
++            std::sort(cuts.begin(),cuts.end());
++            auto sample=[&](double arc){auto p=points[i];const double t=(arc-arcs[i])/length;p.x+=(points[i+1].x-p.x)*t;p.y+=(points[i+1].y-p.y)*t;p.z+=(points[i+1].z-p.z)*t;return p;};
++            for(size_t j=1;j<cuts.size();++j){
++                auto a=sample(cuts[j-1]),b=sample(cuts[j]);pieces.push_back({a,b,cuts[j-1],cuts[j]-cuts[j-1]});
++                minX=std::min({minX,a.x,b.x});maxX=std::max({maxX,a.x,b.x});minY=std::min({minY,a.y,b.y});maxY=std::max({maxY,a.y,b.y});
++            }
++        }
++    }
++    bool overlapsBounds(Point a,Point b)const{return std::max(a.x,b.x)>=minX-width&&std::min(a.x,b.x)<=maxX+width&&std::max(a.y,b.y)>=minY-width&&std::min(a.y,b.y)<=maxY+width;}
++    static bool aligned(float ax,float ay,float bx,float by){
++        const float norm=std::hypot(ax,ay)*std::hypot(bx,by);return norm>.00001f&&std::abs(ax*bx+ay*by)>=.98f*norm;
++    }
++    CorrectionMatch match(Point p,float tx,float ty)const{
++        CorrectionMatch best;if(!overlapsBounds(p,p))return best;
++        for(const auto& ref:pieces){
++            float dx=ref.b.x-ref.a.x,dy=ref.b.y-ref.a.y,n=dx*dx+dy*dy;
++            if(!aligned(tx,ty,dx,dy)||n<.000001f)continue;
++            const float t=std::clamp(((p.x-ref.a.x)*dx+(p.y-ref.a.y)*dy)/n,0.f,1.f);
++            const float x=ref.a.x+dx*t,y=ref.a.y+dy*t,z=ref.a.z+(ref.b.z-ref.a.z)*t;
++            const float gap=std::hypot(p.x-x,p.y-y);if(gap>width||std::abs(p.z-z)>height)continue;
++            const float weight=corridorWeight(ref.arc+ref.length*t,center,radius);
++            if(weight<=0)continue;
++            if(gap<best.gap-.0001f||(std::abs(gap-best.gap)<=.0001f&&weight>best.weight))best={true,x,y,weight,gap};
++        }
++        return best;
++    }
++    void addCuts(Point a,Point b,std::vector<double>& cuts)const{
++        if(!overlapsBounds(a,b))return;
++        const float dx=b.x-a.x,dy=b.y-a.y,n=dx*dx+dy*dy;if(n<.000001f)return;
++        for(const auto& ref:pieces){
++            if(!aligned(dx,dy,ref.b.x-ref.a.x,ref.b.y-ref.a.y))continue;
++            for(const auto& p:{ref.a,ref.b}){
++                const float t=((p.x-a.x)*dx+(p.y-a.y)*dy)/n;if(t<=.00001f||t>=.99999f)continue;
++                if(std::hypot(a.x+dx*t-p.x,a.y+dy*t-p.y)<=width&&std::abs(a.z+(b.z-a.z)*t-p.z)<=height)cuts.push_back(t);
++            }
++        }
++    }
++    void warp(Point& p,float tx,float ty,float ownWeight,float dx,float dy)const{
++        const auto m=match(p,tx,ty);
++        if(m.found&&m.weight>=ownWeight-.00001f){p.x=m.x+dx*m.weight;p.y=m.y+dy*m.weight;}
++        else{p.x+=dx*ownWeight;p.y+=dy*ownWeight;}
++    }
++};
+--- /dev/null
++++ b/src/correction_replace_tests.cpp
+@@ -0,0 +1,50 @@
++#include "route_correction.hpp"
++#include "route_catalog.hpp"
++#include <cassert>
++#include <iostream>
++
++static size_t centers(const std::vector<Point>& points,float y){size_t n=0;for(auto p:points)if(std::abs(p.x-50)<.001f&&std::abs(p.y-y)<.001f)++n;return n;}
++int main(int argc,char** argv){
++    if(argc==3){
++        std::vector<Point> source,out;RouteInputs input,timing;assert(loadRoute(argv[1],source,&input));
++        std::ifstream f(argv[2]);size_t edge=0;float t=0,dx=0,dy=0,radius=0;assert(f>>edge>>t>>dx>>dy>>radius);
++        assert(correctRouteGeometry(source,input,edge,t,dx,dy,false,radius,out,timing));
++        std::cout<<std::setprecision(9)<<"{\"edge\":"<<edge<<",\"t\":"<<t<<",\"dx\":"<<dx<<",\"dy\":"<<dy<<",\"radius\":"<<radius;
++        auto emit=[&](const char* key,const std::vector<Point>& points){std::cout<<",\""<<key<<"\":[";bool comma=false;for(auto p:points){if(comma)std::cout<<',';comma=true;std::cout<<'['<<p.x<<','<<p.y<<','<<p.z<<','<<p.speedLimit<<','<<p.ignoreObstacles<<','<<p.noRecordedBraking<<']';}std::cout<<']';};
++        emit("source",source);emit("result",out);std::cout<<"}\n";return 0;
++    }
++    std::vector<Point> repeated{{0,0,10,8},{100,0,10,8},{100,100,10,8},{0,100,10,8},{0,0,10,8},{100,0,10,8}};
++    std::vector<Point> out;RouteInputs timing;
++    assert(correctRouteGeometry(repeated,{},0,.5f,0,20,false,25,out,timing));
++    assert(centers(out,20)==2&&centers(out,0)==0&&out.size()==16);
++    // Both traversals have the same replacement geometry, not an old line
++    // beside the corrected one; five sparse control points on each pass.
++    for(size_t i=0;i<7;++i){assert(out[i].x==out[i+9].x&&out[i].y==out[i+9].y);}
++    auto opposite=repeated;opposite[4]={100,0,10,8};opposite[5]={0,0,10,8};opposite[5].direction=-1;
++    assert(correctRouteGeometry(opposite,{},0,.5f,0,20,false,25,out,timing));
++    assert(centers(out,20)==2&&out.back().direction==-1);
++    auto split=repeated;split[4].y=split[5].y=1;
++    assert(correctRouteGeometry(split,{},0,.5f,0,20,false,25,out,timing));
++    assert(centers(out,20)==2&&centers(out,1)==0); // Coalesce a small prior split.
++    auto lane=repeated;lane[4].y=lane[5].y=4;
++    assert(correctRouteGeometry(lane,{},0,.5f,0,20,false,25,out,timing));
++    assert(out[out.size()-2].y==4&&out.back().y==4&&centers(out,20)==1);
++    auto bridge=repeated;bridge[4].z=bridge[5].z=14;
++    assert(correctRouteGeometry(bridge,{},0,.5f,0,20,false,25,out,timing));
++    assert(centers(out,20)==1&&out.back().y==0&&out.back().z==14);
++    std::vector<Point> crossing{{0,0,10,8},{100,0,10,8},{50,-50,10,8},{50,0,10,8},{50,50,10,8}};
++    assert(correctRouteGeometry(crossing,{},0,.5f,0,20,false,25,out,timing));
++    assert(centers(out,20)==1&&centers(out,0)==1);
++    std::vector<Point> actions{{0,0,10,8},{50,0,10,8},{100,0,10,8},{100,100,10,8},{0,100,10,8},{0,0,10,8},{50,0,10,8},{100,0,10,8}};
++    actions[1].enterCount=1;actions[6].enterCount=2;actions[6].waitMs=1200;actions[6].direction=-1;actions[6].speedLimit=2;actions[6].noRecordedBraking=true;
++    assert(correctRouteGeometry(actions,{},0,1,0,20,false,25,out,timing));
++    unsigned enters=0,waits=0;for(auto p:out){enters+=p.enterCount;waits+=p.waitMs;if(p.enterCount){assert(p.y==20);if(p.enterCount==2)assert(p.direction==-1&&p.speedLimit==2&&p.noRecordedBraking);}}
++    assert(enters==3&&waits==1200);
++    const auto dir=std::filesystem::temp_directory_path()/("apil-correction-replace-"+std::to_string(inputClock()));
++    RouteCatalog catalog;catalog.open(dir);assert(catalog.add(actions,"Same route",0x63e6a0));const auto id=catalog.entries[0].id;
++    assert(catalog.replaceGeometry(0,out,timing));catalog.open(dir);
++    assert(catalog.entries.size()==1&&catalog.entries[0].id==id&&catalog.entries[0].name=="Same route");
++    assert(centers(catalog.entries[0].points,20)==2);
++    std::filesystem::remove_all(dir);
++    std::cout<<"PASS: coincident passes replaced together, sparse/reverse geometry, prior small split, separate lane/bridge/crossing, actions/policies and same route identity\n";
++}
+--- a/src/route_correction.hpp
++++ b/src/route_correction.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "route.hpp"
++#include "correction_corridor.hpp"
+ #include <string>
+ #include <cstring>
+ // Render refreshes must not invalidate an unchanged route's editing session.
+@@ -27,47 +28,62 @@
+     }
+ };
+ inline RouteCorrectionSession routeCorrectionSession;
+-inline float correctionWeight(float arc,float center,float radius){
+-    const float w=std::max(0.0f,1-std::abs(arc-center)/radius);
+-    return w*w*(3-2*w);
+-}
++inline float correctionWeight(double arc,double center,double radius){return corridorWeight(arc,center,radius);}
+ inline bool correctRouteGeometry(const std::vector<Point>& source,const RouteInputs& input,
+     size_t segment,float t,float dx,float dy,bool whole,float radius,
+     std::vector<Point>& out,RouteInputs& outInput){
+     if(source.size()<2||source.size()>100000||segment>=source.size()-1||!std::isfinite(t)||t<0||t>1||
+        !std::isfinite(dx)||!std::isfinite(dy)||std::abs(dx)>10000||std::abs(dy)>10000||
+        !std::isfinite(radius)||radius<5||radius>500||!validInputs(input))return false;
+-    std::vector<float> arcs(source.size(),0);
+-    for(size_t i=1;i<source.size();++i)arcs[i]=arcs[i-1]+distance(source[i-1],source[i]);
+-    const float center=arcs[segment]+(arcs[segment+1]-arcs[segment])*t;
+-    std::vector<Point> points;std::vector<float> sampleArcs;
++    std::vector<double> arcs(source.size(),0);
++    for(size_t i=1;i<source.size();++i)arcs[i]=arcs[i-1]+std::hypot(double(source[i].x)-source[i-1].x,double(source[i].y)-source[i-1].y,double(source[i].z)-source[i-1].z);
++    const double center=arcs[segment]+(arcs[segment+1]-arcs[segment])*t;
++    CorrectionCorridor corridor(source,arcs,center,radius);
++    std::vector<Point> points;std::vector<double> sampleArcs;std::vector<std::pair<float,float>> directions;
++    float tangentX=0,tangentY=0;
++    for(size_t i=1;i<source.size();++i)if(std::hypot(source[i].x-source[i-1].x,source[i].y-source[i-1].y)>.0001f){tangentX=source[i].x-source[i-1].x;tangentY=source[i].y-source[i-1].y;break;}
+     for(size_t i=0;i<source.size();++i){
+-        points.push_back(source[i]);sampleArcs.push_back(arcs[i]);
++        if(i&&std::hypot(source[i].x-source[i-1].x,source[i].y-source[i-1].y)>.0001f){tangentX=source[i].x-source[i-1].x;tangentY=source[i].y-source[i-1].y;}
++        points.push_back(source[i]);sampleArcs.push_back(arcs[i]);directions.emplace_back(tangentX,tangentY);
+         if(whole||i+1>=source.size()||arcs[i+1]-arcs[i]<.0001f)continue;
++        std::vector<double> cuts;
+         for(float offset:{-radius,-radius*.5f,0.0f,radius*.5f,radius}){
+-            const float arc=center+offset;
+-            if(arc<=arcs[i]+.0001f||arc>=arcs[i+1]-.0001f)continue;
+-            const float f=(arc-arcs[i])/(arcs[i+1]-arcs[i]);
++            const double arc=center+offset;
++            if(arc>arcs[i]+.0001f&&arc<arcs[i+1]-.0001f)cuts.push_back((arc-arcs[i])/(arcs[i+1]-arcs[i]));
++        }
++        corridor.addCuts(source[i],source[i+1],cuts);
++        std::sort(cuts.begin(),cuts.end());double previous=0;
++        const double edgeLength=arcs[i+1]-arcs[i];
++        for(double f:cuts){
++            if(f*edgeLength<.005||(1-f)*edgeLength<.005||(f-previous)*edgeLength<.005)continue;
++            previous=f;
+             auto point=source[i+1];const auto& a=source[i];
+             point.x=a.x+(point.x-a.x)*f;point.y=a.y+(point.y-a.y)*f;point.z=a.z+(point.z-a.z)*f;
+             point.speed=a.speed+(point.speed-a.speed)*f;point.waitMs=0;point.enterCount=0;
+             point.startHalfWidth=0;point.startHalfLength=0;
+-            points.push_back(point);sampleArcs.push_back(arc);
++            points.push_back(point);sampleArcs.push_back(arcs[i]+(arcs[i+1]-arcs[i])*f);
++            directions.emplace_back(source[i+1].x-a.x,source[i+1].y-a.y);
+         }
+     }
+     if(points.size()>100000)return false;
+     for(size_t i=0;i<points.size();++i){
+         const float weight=whole?1:correctionWeight(sampleArcs[i],center,radius);
+-        points[i].x+=dx*weight;points[i].y+=dy*weight;
++        if(whole){points[i].x+=dx;points[i].y+=dy;}
++        else corridor.warp(points[i],directions[i].first,directions[i].second,weight,dx,dy);
+         if(!valid(points[i]))return false;
+     }
+     auto timing=input;
+-    std::vector<float> anchorArcs(input.anchors.size(),0);
+-    for(size_t i=1;i<anchorArcs.size();++i)anchorArcs[i]=anchorArcs[i-1]+distance(input.anchors[i-1].pose,input.anchors[i].pose);
++    std::vector<double> anchorArcs(input.anchors.size(),0);
++    for(size_t i=1;i<anchorArcs.size();++i)anchorArcs[i]=anchorArcs[i-1]+std::hypot(double(input.anchors[i].pose.x)-input.anchors[i-1].pose.x,double(input.anchors[i].pose.y)-input.anchors[i-1].pose.y,double(input.anchors[i].pose.z)-input.anchors[i-1].pose.z);
+     for(size_t i=0;i<timing.anchors.size();++i){
+-        const float arc=anchorArcs.back()>.001f?anchorArcs[i]*arcs.back()/anchorArcs.back():0;
++        const double arc=anchorArcs.back()>.001f?anchorArcs[i]*arcs.back()/anchorArcs.back():0;
+         const float weight=whole?1:correctionWeight(arc,center,radius);
+-        timing.anchors[i].pose.x+=dx*weight;timing.anchors[i].pose.y+=dy*weight;
++        if(whole){timing.anchors[i].pose.x+=dx;timing.anchors[i].pose.y+=dy;}
++        else{
++            const size_t a=i?i-1:i,b=i?i:std::min(size_t(1),timing.anchors.size()-1);
++            const auto& first=input.anchors[a].pose;const auto& last=input.anchors[b].pose;
++            corridor.warp(timing.anchors[i].pose,last.x-first.x,last.y-first.y,weight,dx,dy);
++        }
+     }
+     if(timing.pace!=RecordedPace::Unavailable)timing.pace=RecordedPace::Disabled;
+     if(!validInputs(timing))return false;
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.31',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.32',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/css/district.css
++++ b/ui/css/district.css
+@@ -276,4 +276,4 @@
+ .route-reverse-sections-active{cursor:crosshair}
+ 
+ #route-canvas.route-eraser-active{cursor:crosshair}
+-[data-eraser="toggle"][aria-pressed="true"]{border-color:#ff9999;background:#64363c;color:#fff}
++[data-cleanup="toggle"][aria-pressed="true"]{border-color:#ff9999;background:#64363c;color:#fff}
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.31</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.32</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
+--- a/ui/route-editor.js
++++ b/ui/route-editor.js
+@@ -754,18 +754,20 @@
+       }
+   }
+ 
+-  let eraserEnabled=false,eraserRequest=null,eraserRevision='',eraserUndo=false,eraserRoute='',eraserSerial=0,eraserStroke=null,eraserCursor=null;
+-  const eraserButton=document.createElement('button'),eraserUndoButton=document.createElement('button');
+-  eraserButton.type=eraserUndoButton.type='button';eraserButton.className=eraserUndoButton.className='button button-small';
+-  eraserButton.dataset.eraser='toggle';eraserButton.textContent='Ластик';eraserButton.setAttribute('aria-pressed','false');
+-  eraserUndoButton.dataset.eraser='undo';eraserUndoButton.textContent='Отменить стирание';eraserUndoButton.hidden=true;
+-  overviewBar.insertBefore(eraserButton,overviewBar.querySelector('[role=status]'));
+-  overviewBar.insertBefore(eraserUndoButton,overviewBar.querySelector('[role=status]'));
++  let eraserEnabled=false,eraserRequest=null,eraserRevision='',eraserUndo=false,eraserRoute='',eraserSerial=0,eraserStroke=null,cleanupSelectionPath=null;
++  const eraserButton=document.createElement('button'),eraserUndoButton=document.createElement('button'),cleanupDelete=document.createElement('button');
++  for(const button of [eraserButton,eraserUndoButton,cleanupDelete]){button.type='button';button.className='button button-small';overviewBar.insertBefore(button,overviewBar.querySelector('[role=status]'));}
++  eraserButton.dataset.cleanup='toggle';eraserButton.textContent='Чистка маршрута';eraserButton.setAttribute('aria-pressed','false');
++  cleanupDelete.dataset.cleanup='delete';cleanupDelete.textContent='Удалить участок';cleanupDelete.hidden=true;
++  eraserUndoButton.dataset.cleanup='undo';eraserUndoButton.textContent='Отменить удаление';eraserUndoButton.hidden=true;
++  function cleanupValid(){return selection&&getState().path.length-(selection.to-selection.from+2)>=2;}
+   function syncEraser(){
+       const s=getState(),busy=busyOverview(),pending=Boolean(eraserRequest);
+       eraserButton.disabled=busy||!s.selectedRoute||Boolean(chainDraft)||Boolean(joinDraft)||correctionSaving||Boolean(reverseSectionPending)||Boolean(pendingSectionEdit)||pending;
+       eraserButton.setAttribute('aria-pressed',String(eraserEnabled));
+-      eraserUndoButton.hidden=!eraserEnabled;eraserUndoButton.disabled=busy||pending||!eraserUndo||Boolean(eraserStroke);
++      cleanupDelete.hidden=eraserUndoButton.hidden=!eraserEnabled;
++      cleanupDelete.disabled=busy||pending||Boolean(eraserStroke)||!cleanupValid();
++      eraserUndoButton.disabled=busy||pending||!eraserUndo||Boolean(eraserStroke);
+       canvas.classList.toggle('route-eraser-active',eraserEnabled);markerLayer.style.pointerEvents=endpointLayer.style.pointerEvents=eraserEnabled?'none':'';
+       if(eraserEnabled){
+           overviewButton('show').disabled=true;overviewButton('edit').disabled=true;correctionButton.disabled=true;
+@@ -778,99 +780,96 @@
+       syncEraser();draw();
+   }
+   function stopEraser(){
+-      eraserEnabled=false;eraserCursor=null;cancelEraserStroke();syncOverview();syncCorrection();syncReverseSections();syncEraser();draw();
++      if(eraserEnabled){selection=hoverSection=null;cleanupSelectionPath=null;}
++      eraserEnabled=false;cancelEraserStroke();syncOverview();syncCorrection();syncReverseSections();syncEraser();draw();
+   }
+   function eraserSend(action,ranges=''){
+       if(eraserRequest)return;
+-      const s=getState(),token='eraser-'+Date.now()+'-'+(++eraserSerial);
++      const s=getState(),token='cleanup-'+Date.now()+'-'+(++eraserSerial);
+       eraserRequest={token,id:s.selectedRoute,action};
+       eraserRequest.timer=setTimeout(()=>{
+           if(eraserRequest?.token!==token)return;
+           eraserRequest=null;eraserRevision='';eraserUndo=false;
+-          overviewStatus('Нет подтверждения записи. Выключи и включи ластик снова.');syncEraser();draw();
++          overviewStatus('Нет подтверждения записи. Выключи и включи чистку маршрута снова.');syncEraser();draw();
+       },10000);
+       const fields=action==='save'?['erase',action,s.selectedRoute,s.path.length,eraserRevision,ranges,token]:
+           action==='undo'?['erase',action,s.selectedRoute,eraserRevision,token]:['erase',action,s.selectedRoute,token];
+-      overviewStatus(action==='preview'?'Подготовка ластика…':action==='undo'?'Отмена стирания…':'Сохранение стирания…');syncEraser();send(fields.join('|'));
++      overviewStatus(action==='preview'?'Подготовка чистки маршрута…':action==='undo'?'Отмена удаления…':'Сохранение удаления…');syncEraser();send(fields.join('|'));
+   }
+   function receiveErased(reply){
+       const request=eraserRequest;
+       if(!request||request.token!==reply.token||request.id!==reply.id)return;
+       clearTimeout(request.timer);eraserRequest=null;
+       if(getState().selectedRoute!==reply.id)return;
+-      if(reply.error){overviewStatus(reply.error);}
++      if(reply.error)overviewStatus(reply.error);
+       else if(typeof reply.revision==='string'){
+           eraserRevision=reply.revision;eraserUndo=Boolean(reply.canUndo);
+-          overviewStatus(request.action==='preview'?'Зажми ЛКМ и проведи по точкам выбранного маршрута. Отпусти для сохранения.':
+-              request.action==='undo'?'Последнее стирание отменено.':'Точки стёрты и сохранены. Можно отменить последнее стирание.');
+-      }
+-      selection=hoverSection=null;pendingFit=false;syncEraser();draw();
++          selection=hoverSection=null;cleanupSelectionPath=null;
++          overviewRoutes=[];overviewSignature='';overviewFailed=false;
++          overviewStatus(request.action==='preview'?'Выдели участок ЛКМ на линии, затем нажми «Удалить участок» или Delete.':
++              request.action==='undo'?'Последнее удаление отменено.':'Участок удалён и сохранён. Можно отменить последнее удаление.');
++      }
++      pendingFit=false;syncEraser();draw();
+   }
+   eraserButton.onclick=()=>{
+-      if(eraserEnabled){stopEraser();overviewStatus('Ластик выключен.');return;}
++      if(eraserEnabled){stopEraser();overviewStatus('Чистка маршрута выключена.');return;}
+       if(busyOverview()||eraserRequest||reverseSectionPending||pendingSectionEdit||!getState().selectedRoute)return;
+       if(correctionEnabled&&!stopCorrection())return;
+       stopReverseSections();overviewVisible=overviewEditing=false;overviewRoutes=[];
+       selection=hoverSection=null;popup.hidden=waitPopup.hidden=endpointPopup.hidden=true;
+       eraserEnabled=true;eraserRoute=getState().selectedRoute;eraserRevision='';heldOpen=true;syncExpansion();syncOverview();eraserSend('preview');draw();
+   };
++  function deleteCleanup(){
++      if(!eraserEnabled||eraserRequest||eraserStroke||!selection||!eraserRevision||busyOverview())return;
++      if(cleanupSelectionPath!==getState().path){selection=null;overviewStatus('Маршрут изменился. Выдели участок заново.');syncEraser();draw();return;}
++      if(!cleanupValid()){overviewStatus('Оставь минимум две точки маршрута. Удаление отменено.');return;}
++      eraserSend('save',selection.from+'-'+(selection.to+1));
++  }
++  cleanupDelete.onclick=deleteCleanup;
+   eraserUndoButton.onclick=()=>{if(eraserEnabled&&eraserUndo&&!eraserRequest)eraserSend('undo');};
+   function updateEraser(){
+-      if(getState().selectedRoute!==eraserRoute){
+-          eraserRoute=getState().selectedRoute;eraserEnabled=false;eraserRevision='';eraserUndo=false;eraserCursor=null;eraserStroke=null;
++      const s=getState();
++      if(s.selectedRoute!==eraserRoute){
++          eraserRoute=s.selectedRoute;eraserEnabled=false;eraserRevision='';eraserUndo=false;eraserStroke=null;cleanupSelectionPath=null;
+           if(eraserRequest){clearTimeout(eraserRequest.timer);eraserRequest=null;}
+       }
++      if(eraserEnabled&&cleanupSelectionPath&&cleanupSelectionPath!==s.path){selection=null;cleanupSelectionPath=null;cancelEraserStroke();}
+       if(busyOverview()&&eraserEnabled)stopEraser();
+       syncEraser();
+   }
+-  function eraserSweep(x,y){
++  function moveCleanup(e){
+       const stroke=eraserStroke;if(!stroke)return;
+-      const [ax,ay]=stroke.last,dx=x-ax,dy=y-ay,n=dx*dx+dy*dy;
+-      screen.forEach(([px,py],i)=>{
+-          const t=n?Math.max(0,Math.min(1,((px-ax)*dx+(py-ay)*dy)/n)):0;
+-          if(Math.hypot(px-ax-dx*t,py-ay-dy*t)<=16)stroke.removed.add(i);
+-      });
+-      stroke.last=[x,y];eraserCursor=[x,y];draw();
+-  }
+-  function drawEraser(){
+-      if(!eraserEnabled)return;
+-      if(eraserStroke){ctx.save();ctx.fillStyle='#ff7777';for(const i of eraserStroke.removed){ctx.beginPath();ctx.arc(...screen[i],4,0,Math.PI*2);ctx.fill();}ctx.restore();}
+-      if(eraserCursor){ctx.save();ctx.strokeStyle='#ff9999';ctx.fillStyle='#ff777722';ctx.lineWidth=2;ctx.beginPath();ctx.arc(...eraserCursor,16,0,Math.PI*2);ctx.fill();ctx.stroke();ctx.restore();}
++      const hit=nearest(...position(e));if(hit<0)return;
++      selection={from:Math.min(stroke.edge,hit),to:Math.max(stroke.edge,hit)};
++      cleanupSelectionPath=stroke.path;syncEraser();draw();
+   }
+   stage.addEventListener('pointerdown',e=>{
+       if(!eraserEnabled||e.target!==canvas||e.button!==0||e.shiftKey)return;
+       e.preventDefault();e.stopImmediatePropagation();
+       if(eraserRequest||!eraserRevision||busyOverview())return;
+-      const [x,y]=position(e);eraserStroke={pointerId:e.pointerId,last:[x,y],removed:new Set(),path:getState().path};
+-      canvas.setPointerCapture(e.pointerId);eraserSweep(x,y);syncEraser();
++      const hit=nearest(...position(e));if(hit<0)return;
++      eraserStroke={pointerId:e.pointerId,edge:hit,path:getState().path};canvas.setPointerCapture(e.pointerId);moveCleanup(e);
+   },true);
+   stage.addEventListener('pointermove',e=>{
+-      if(!eraserEnabled||e.target!==canvas)return;
+-      const [x,y]=position(e);eraserCursor=[x,y];
+-      if(eraserStroke){e.preventDefault();e.stopImmediatePropagation();eraserSweep(x,y);}else draw();
++      if(!eraserStroke)return;e.preventDefault();e.stopImmediatePropagation();moveCleanup(e);
+   },true);
+   stage.addEventListener('pointerup',e=>{
+       const stroke=eraserStroke;if(!stroke||e.pointerId!==stroke.pointerId||e.button!==0)return;
+-      e.preventDefault();e.stopImmediatePropagation();eraserSweep(...position(e));
+-      const indices=[...stroke.removed].sort((a,b)=>a-b);cancelEraserStroke();
+-      if(!indices.length)return;
+-      if(stroke.path!==getState().path){overviewStatus('Маршрут изменился. Повтори стирание.');return;}
+-      if(stroke.path.length-indices.length<2){overviewStatus('Оставь минимум две точки маршрута. Стирание отменено.');return;}
+-      const runs=[];let a=indices[0],b=a;
+-      for(const i of indices.slice(1)){if(i===b+1)b=i;else{runs.push(a+'-'+b);a=b=i;}}
+-      runs.push(a+'-'+b);eraserSend('save',runs.join(','));
++      e.preventDefault();e.stopImmediatePropagation();moveCleanup(e);cancelEraserStroke();
++      overviewStatus(cleanupValid()?'Выделен участок '+(selection.from+1)+'–'+(selection.to+1)+'. Нажми «Удалить участок» или Delete.':'Оставь минимум две точки маршрута. Выдели меньший участок.');
+   },true);
+-  stage.addEventListener('pointercancel',()=>{if(eraserStroke)cancelEraserStroke();},true);
+-  canvas.addEventListener('lostpointercapture',()=>{if(eraserStroke)cancelEraserStroke();});
+-  canvas.addEventListener('pointerleave',()=>{if(!eraserStroke){eraserCursor=null;draw();}});
++  function abortCleanup(){selection=hoverSection=null;cleanupSelectionPath=null;cancelEraserStroke();}
++  stage.addEventListener('pointercancel',()=>{if(eraserStroke)abortCleanup();},true);
++  canvas.addEventListener('lostpointercapture',()=>{if(eraserStroke)abortCleanup();});
+   canvas.addEventListener('wheel',e=>{if(eraserStroke){e.preventDefault();e.stopImmediatePropagation();}},{capture:true,passive:false});
+   document.addEventListener('keydown',e=>{
+-      if(!eraserEnabled)return;
+-      if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(eraserStroke)cancelEraserStroke();else if(!eraserRequest)stopEraser();}
++      if(!eraserEnabled||e.target.closest?.('input,textarea,select,[contenteditable=true]'))return;
++      if(e.key==='Delete'){e.preventDefault();e.stopImmediatePropagation();deleteCleanup();}
++      else if(e.key==='Escape'){e.preventDefault();e.stopImmediatePropagation();if(selection||eraserStroke)abortCleanup();else if(!eraserRequest)stopEraser();}
+       else if(eraserStroke&&(e.key==='Home'||e.key.startsWith('Arrow')||['+','=','-'].includes(e.key))){e.preventDefault();e.stopImmediatePropagation();}
+   },true);
+-  window.addEventListener('blur',()=>{if(eraserStroke)cancelEraserStroke();});
+-  window.addEventListener('resize',()=>{if(eraserStroke)cancelEraserStroke();});
++  window.addEventListener('blur',()=>{if(eraserStroke)abortCleanup();});
++  window.addEventListener('resize',()=>{if(eraserStroke)abortCleanup();});
+ 
+   function syncCorrection(){
+       const s=getState(),busy=s.playing||s.recording||s.gpsDriving;
+@@ -922,6 +921,7 @@
+       }
+       correctionData.points=reply.points;
+       if(reply.kind==='saved'){
++          overviewRoutes=[];overviewSignature='';overviewFailed=false;
+           correctionSaving=false;
+           delete correctionData.pendingOriginal;
+           if(typeof reply.nextToken!=='string'||!reply.nextToken||reply.nextToken.length>64||reply.nextToken===reply.token){
+@@ -936,20 +936,50 @@
+   const correctionArcWeight=(arc,center,radius)=>{const w=Math.max(0,1-Math.abs(arc-center)/radius);return w*w*(3-2*w);};
+   function correctionPreview(points,edge,t,dx,dy,whole,radius){
+       const arcs=[0];for(let i=1;i<points.length;i++)arcs.push(arcs[i-1]+Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1],points[i][2]-points[i-1][2]));
+-      const center=arcs[edge]+(arcs[edge+1]-arcs[edge])*t,result=[],samples=[];
++      const center=arcs[edge]+(arcs[edge+1]-arcs[edge])*t,refs=[],result=[];
++      const width=1.5,height=.5,bounds=[Infinity,-Infinity,Infinity,-Infinity];
++      for(let i=0;i+1<points.length;i++){
++          const length=arcs[i+1]-arcs[i];if(length<.0001)continue;
++          const start=Math.max(arcs[i],center-radius),end=Math.min(arcs[i+1],center+radius);if(end-start<.0001)continue;
++          const cuts=[start,end];for(const off of [-radius*.5,0,radius*.5])if(center+off>start+.0001&&center+off<end-.0001)cuts.push(center+off);
++          cuts.sort((a,b)=>a-b);
++          const sample=arc=>{const f=(arc-arcs[i])/length;return [0,1,2].map(k=>points[i][k]+(points[i+1][k]-points[i][k])*f);};
++          for(let j=1;j<cuts.length;j++){
++              const a=sample(cuts[j-1]),b=sample(cuts[j]);refs.push({a,b,arc:cuts[j-1],length:cuts[j]-cuts[j-1]});
++              bounds[0]=Math.min(bounds[0],a[0],b[0]);bounds[1]=Math.max(bounds[1],a[0],b[0]);bounds[2]=Math.min(bounds[2],a[1],b[1]);bounds[3]=Math.max(bounds[3],a[1],b[1]);
++          }
++      }
++      const near=(a,b)=>Math.max(a[0],b[0])>=bounds[0]-width&&Math.min(a[0],b[0])<=bounds[1]+width&&Math.max(a[1],b[1])>=bounds[2]-width&&Math.min(a[1],b[1])<=bounds[3]+width;
++      const aligned=(ax,ay,bx,by)=>{const norm=Math.hypot(ax,ay)*Math.hypot(bx,by);return norm>.00001&&Math.abs(ax*bx+ay*by)>=.98*norm;};
++      function warp(p,tx,ty,arc){
++          const own=whole?1:correctionArcWeight(arc,center,radius);let best=null;
++          if(!whole&&near(p,p))for(const r of refs){
++              const vx=r.b[0]-r.a[0],vy=r.b[1]-r.a[1],n=vx*vx+vy*vy;if(n<.000001||!aligned(tx,ty,vx,vy))continue;
++              const f=Math.max(0,Math.min(1,((p[0]-r.a[0])*vx+(p[1]-r.a[1])*vy)/n));
++              const x=r.a[0]+vx*f,y=r.a[1]+vy*f,z=r.a[2]+(r.b[2]-r.a[2])*f,gap=Math.hypot(p[0]-x,p[1]-y);
++              if(gap>width||Math.abs(p[2]-z)>height)continue;
++              const w=correctionArcWeight(r.arc+r.length*f,center,radius);if(w<=0)continue;
++              if(!best||gap<best.gap-.0001||(Math.abs(gap-best.gap)<=.0001&&w>best.w))best={x,y,w,gap};
++          }
++          if(best&&best.w>=own-.00001){p[0]=best.x+dx*best.w;p[1]=best.y+dy*best.w;}
++          else{p[0]+=dx*own;p[1]+=dy*own;}
++          return p;
++      }
++      let tx=0,ty=0;for(let i=1;i<points.length;i++)if(Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1])>.0001){tx=points[i][0]-points[i-1][0];ty=points[i][1]-points[i-1][1];break;}
+       for(let i=0;i<points.length;i++){
+-          result.push(points[i].slice());samples.push(arcs[i]);
++          if(i&&Math.hypot(points[i][0]-points[i-1][0],points[i][1]-points[i-1][1])>.0001){tx=points[i][0]-points[i-1][0];ty=points[i][1]-points[i-1][1];}
++          result.push(warp(points[i].slice(),tx,ty,arcs[i]));
+           if(whole||i+1>=points.length||arcs[i+1]-arcs[i]<.0001)continue;
+-          for(const offset of [-radius,-radius*.5,0,radius*.5,radius]){
+-              const arc=center+offset;if(arc<=arcs[i]+.0001||arc>=arcs[i+1]-.0001)continue;
+-              const f=(arc-arcs[i])/(arcs[i+1]-arcs[i]),p=points[i+1].slice();
+-              for(let k=0;k<3;k++)p[k]=points[i][k]+(p[k]-points[i][k])*f;
+-              result.push(p);samples.push(arc);
++          const a=points[i],b=points[i+1],vx=b[0]-a[0],vy=b[1]-a[1],n=vx*vx+vy*vy,cuts=[];
++          for(const off of [-radius,-radius*.5,0,radius*.5,radius]){const arc=center+off;if(arc>arcs[i]+.0001&&arc<arcs[i+1]-.0001)cuts.push((arc-arcs[i])/(arcs[i+1]-arcs[i]));}
++          if(n>=.000001&&near(a,b))for(const r of refs){
++              if(!aligned(vx,vy,r.b[0]-r.a[0],r.b[1]-r.a[1]))continue;
++              for(const p of [r.a,r.b]){const f=((p[0]-a[0])*vx+(p[1]-a[1])*vy)/n;
++                  if(f>.00001&&f<.99999&&Math.hypot(a[0]+vx*f-p[0],a[1]+vy*f-p[1])<=width&&Math.abs(a[2]+(b[2]-a[2])*f-p[2])<=height)cuts.push(f);
++              }
+           }
+-      }
+-      for(let i=0;i<result.length;i++){
+-          const weight=whole?1:correctionArcWeight(samples[i],center,radius);
+-          result[i][0]+=dx*weight;result[i][1]+=dy*weight;
++          cuts.sort((a,b)=>a-b);let previous=0;const edgeLength=arcs[i+1]-arcs[i];
++          for(const f of cuts){if(f*edgeLength<.005||(1-f)*edgeLength<.005||(f-previous)*edgeLength<.005)continue;previous=f;const p=b.slice();for(let k=0;k<3;k++)p[k]=a[k]+(b[k]-a[k])*f;result.push(warp(p,vx,vy,arcs[i]+(arcs[i+1]-arcs[i])*f));}
+       }
+       return result;
+   }
+@@ -1046,10 +1076,9 @@
+    }else if(overviewVisible&&overviewRoutes.length){markerLayer.style.visibility='hidden';endpointLayer.style.visibility='hidden';
+    }else{
+    markerLayer.style.visibility='';endpointLayer.style.visibility='';
+-  for(let i=0;i+1<p.length;i++){if(eraserStroke&&(eraserStroke.removed.has(i)||eraserStroke.removed.has(i+1)))continue;const a=screen[i],b=screen[i+1];if(Math.max(a[0],b[0])<0||Math.min(a[0],b[0])>width||Math.max(a[1],b[1])<0||Math.min(a[1],b[1])>height)continue;const highlight=hoverSection||selection;const selected=highlight&&i>=highlight.from&&i<=highlight.to;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);const customSpeed=p[i+1][2]>0||p[i+1][5]===-1;if(customSpeed||selected){ctx.strokeStyle=selected?'#ffffff':'#111820';ctx.lineWidth=selected?10:8;ctx.stroke();}ctx.strokeStyle=color(state.routeColor,p[i+1]);ctx.lineWidth=customSpeed?5:3;ctx.stroke();}
++  for(let i=0;i+1<p.length;i++){const a=screen[i],b=screen[i+1];if(Math.max(a[0],b[0])<0||Math.min(a[0],b[0])>width||Math.max(a[1],b[1])<0||Math.min(a[1],b[1])>height)continue;const highlight=hoverSection||selection;const selected=highlight&&i>=highlight.from&&i<=highlight.to;ctx.beginPath();ctx.moveTo(...a);ctx.lineTo(...b);const customSpeed=p[i+1][2]>0||p[i+1][5]===-1;if(customSpeed||selected){ctx.strokeStyle=selected?'#ffffff':'#111820';ctx.lineWidth=selected?10:8;ctx.stroke();}ctx.strokeStyle=color(state.routeColor,p[i+1]);ctx.lineWidth=customSpeed?5:3;ctx.stroke();}
+   drawWaitMarkers();drawEndpoints();drawReverseSectionLabels();}}
+      // Endpoints are clickable flag blips above the canvas.
+-  drawEraser();
+   if(state.connected){const car=project(state.position);ctx.fillStyle='#fff';ctx.strokeStyle='#111';ctx.lineWidth=2;ctx.beginPath();ctx.arc(...car,5,0,Math.PI*2);ctx.fill();ctx.stroke();}
+  }
+  function nearest(x,y){let best=-1,gap=22;for(let i=0;i+1<screen.length;i++){const a=screen[i],b=screen[i+1],dx=b[0]-a[0],dy=b[1]-a[1],n=dx*dx+dy*dy,t=n?Math.max(0,Math.min(1,((x-a[0])*dx+(y-a[1])*dy)/n)):0,d=Math.hypot(x-a[0]-t*dx,y-a[1]-t*dy);if(d<gap){gap=d;best=i;}}return best;}
