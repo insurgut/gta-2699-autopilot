@@ -1,0 +1,219 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.32";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.32";
++inline constexpr char apilVersion[]="0.2.33";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.33";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -170,7 +170,8 @@
+         routeActionInApproachRange(activeRoute,segment,point(),pendingStop,speed);
+     const bool markedSection=!localRouteRejoinPending&&!directionStop&&!gpsDriving&&mode!=Mode::Idle&&mode!=Mode::Record&&
+         activeRoute.size()>1&&
+-        activeRoute[std::min(segment+1,activeRoute.size()-1)].noRecordedBraking;
++        activeRoute[std::min(segment+1,activeRoute.size()-1)].noRecordedBraking&&
++        activeRoute[std::min(segment+1,activeRoute.size()-1)].speedLimit<=0;
+     // Last line of defence: no APIL-generated Space/brake on marked sections.
+     // Explicit releases and the reverse-gear accelerator remain available.
+     if(blockAutopilotBrakingKey(markedSection,driveDirection,i,down))down=false;
+@@ -1035,6 +1036,8 @@
+             localCap=routeSpeedAt(activeRoute[segment],activeRoute[segment+1],localProjection.t,maximum());
+         }
+         if(reverseSection)localCap=std::min(localCap,REVERSE_SECTION_MAX_SPEED);
++        const bool explicitSectionLimit=!gpsDriving&&activeRoute.size()>1&&
++            activeRoute[std::min(segment+1,activeRoute.size()-1)].speedLimit>0;
+         const bool clearCruise=routeClearCruise(requestedTarget,localCap,
+             !gpsDriving&&!enterApproachActive&&!obstacleNearby&&!avoidance.blocked&&
+             !forwardDetour.active()&&!trafficRisk.entity&&!output.arrived);
+@@ -1081,7 +1084,7 @@
+             else if(mode==Mode::Drive&&!avoidance.blocked){
+                 float phase=float(now%160)/160.0f;
+                 const auto reversePedals=reverseSection?reverseRouteThrottle.update(speed,signedSpeed,requestedTarget,clearCruise):ReverseRoutePedals{};
+-                const float brakeDuty=reverseSection?(reversePedals.brake?1.f:0.f):gpsDriving?gpsBrakeModel.brakeDuty(speed,output.targetSpeed):routeCruiseBrake.update(speed,requestedTarget,clearCruise);
++                const float brakeDuty=reverseSection?(reversePedals.brake?1.f:0.f):gpsDriving?gpsBrakeModel.brakeDuty(speed,output.targetSpeed):routeCruiseBrake.update(speed,requestedTarget,clearCruise,explicitSectionLimit);
+                 bool brake=brakeDuty>0||(gpsDriving&&output.targetSpeed<=.15f);
+                 const float throttle=reverseSection?(reversePedals.gas?1.f:0.f):gpsDriving?std::clamp((output.targetSpeed-speed-.18f)*.6f,0.0f,1.0f):
+                     routeThrottleDuty(speed,requestedTarget,output.targetSpeed,clearCruise);
+--- /dev/null
++++ b/src/joined_speed_tests.cpp
+@@ -0,0 +1,58 @@
++#include "route_sections.hpp"
++#include "route_catalog.hpp"
++#include "speed_profile.hpp"
++#include <cassert>
++#include <iostream>
++
++static void checkGovernor(float target){
++    RouteCruiseBrake brake;
++    assert(brake.update(target+.8f,target,true,true)>0);
++    assert(routeThrottleDuty(target+.8f,target,target,true)==0);
++    assert(brake.update(target+.04f,target,true,true)==0);
++    float speed=target+8;
++    for(unsigned i=0;i<1000;++i){
++        const float braking=brake.update(speed,target,true,true);
++        const float gas=braking>0?0:routeThrottleDuty(speed,target,target,true);
++        speed=std::max(0.f,speed+(gas*2.5f-braking*4.f-.12f)*.05f);
++    }
++    assert(speed<=target+.21f&&speed>target-1);
++}
++int main(int argc,char** argv){
++    if(argc==4){
++        std::vector<Point> route;assert(loadRoute(argv[1],route));
++        const size_t from=std::stoull(argv[2]),to=std::stoull(argv[3]);assert(to+1<route.size());
++        const float cap=route[from+1].speedLimit;assert(cap>0);
++        const auto targets=coincidentSectionPoints(route,from,to);size_t missing=0;
++        for(auto i:targets)if(route[i].speedLimit==0)++missing;
++        assert(missing>0);const size_t restored=inheritCoincidentSpeedLimits(route);
++        for(auto i:targets)assert(std::abs(route[i].speedLimit-cap)<.001f);
++        checkGovernor(cap);
++        std::cout<<"Recorded joined route: restored="<<restored<<"; missing in selected corridor="<<missing<<"; cap="<<cap*3.6f<<" km/h; governor passed\n";return 0;
++    }
++    std::vector<Point> route{{0,0,1,8},{50,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8},{50,0,1,8},{100,0,1,8}};
++    route[6].enterCount=1;route[6].waitMs=1200;route[6].noRecordedBraking=true;
++    assert(editRouteSection(route,0,1,90,true));assert(route[1].speedLimit==25&&route[2].speedLimit==25&&route[6].speedLimit==25&&route[7].speedLimit==25);
++    assert(route[6].enterCount==1&&route[6].waitMs==1200&&route[6].noRecordedBraking&&route[6].ignoreObstacles);
++    assert(editRouteSection(route,0,1,40,false,true));assert(route[6].ignoreObstacles&&std::abs(route[6].speedLimit-40/3.6f)<.001f);
++    assert(editRouteSection(route,0,1,0,false));assert(route[6].speedLimit==0&&!route[6].ignoreObstacles);
++    route[1].speedLimit=route[2].speedLimit=25;assert(inheritCoincidentSpeedLimits(route)==2);assert(route[6].speedLimit==25&&route[7].speedLimit==25);
++    assert(inheritCoincidentSpeedLimits(route)==0);
++    auto other=route;other[6].speedLimit=other[7].speedLimit=0;other[5].y=other[6].y=other[7].y=4;assert(inheritCoincidentSpeedLimits(other)==0);
++    other=route;other[6].speedLimit=other[7].speedLimit=0;other[5].z=other[6].z=other[7].z=5;assert(inheritCoincidentSpeedLimits(other)==0);
++    other=route;other[6].speedLimit=other[7].speedLimit=0;other[6].direction=other[7].direction=-1;assert(inheritCoincidentSpeedLimits(other)==0);
++    std::vector<Point> opposite{{0,0,1,8},{100,0,1,8},{100,0,1,8},{0,0,1,8}};opposite[1].speedLimit=25;assert(inheritCoincidentSpeedLimits(opposite)==0);
++    // Explicit, different settings are preserved on load; a new user edit
++    // consistently replaces all coincident passages of that visible section.
++    other=route;other[6].speedLimit=10;inheritCoincidentSpeedLimits(other);assert(other[6].speedLimit==10);
++    assert(editRouteSection(other,0,1,90,false));assert(other[6].speedLimit==25);
++    const auto dir=std::filesystem::temp_directory_path()/("apil-joined-speed-"+std::to_string(inputClock()));
++    std::filesystem::create_directories(dir);auto raw=route;raw[6].speedLimit=raw[7].speedLimit=0;assert(writeRoute(dir/"one.txt",raw));
++    RouteCatalog catalog;catalog.open(dir);assert(catalog.entries.size()==1&&catalog.entries[0].points[6].speedLimit==25);
++    std::vector<Point> disk;assert(loadRoute(dir/"one.txt",disk)&&disk[6].speedLimit==0); // Loading never rewrites user files.
++    assert(editRouteSection(catalog.entries[0].points,0,1,50,false));assert(catalog.update(0,catalog.entries[0].points));
++    catalog.open(dir);assert(std::abs(catalog.entries[0].points[6].speedLimit-50/3.6f)<.001f);
++    std::filesystem::remove_all(dir);
++    checkGovernor(25);checkGovernor(10);
++    RouteCruiseBrake old;assert(old.update(25.8f,25,true)==0); // Existing unrestricted cruise band is retained.
++    std::cout<<"PASS: directed coincident limits, existing joined route repair, edit/reset/persistence, policies/actions, lane/height/gear/opposite exclusions and explicit speed governor\n";
++}
+--- a/src/route_catalog.hpp
++++ b/src/route_catalog.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "route.hpp"
++#include "section_overlap.hpp"
+ #include "endpoint_settings.hpp"
+ #include <random>
+ #include <cstdint>
+@@ -43,10 +44,10 @@
+  }
+ public:
+  std::vector<SavedRoute> entries;
+- void open(const std::filesystem::path&directory){dir=directory;std::error_code ec;std::filesystem::create_directories(dir,ec);entries.clear();if(ec)return;for(const auto&e:std::filesystem::directory_iterator(dir,ec)){if(e.path().extension()!=".txt")continue;SavedRoute r;r.id=e.path().stem().string();if(!loadRoute(e.path(),r.points,&r.input))continue;std::ifstream m(dir/(r.id+".meta"));if(!(m>>r.color>>std::quoted(r.name))||r.color>0xffffff||r.name.empty()||r.name.size()>160){r.color=randomRouteColor();r.name=u8"Маршрут "+r.id;metadata(r.id,r.name,r.color);}{std::ifstream fin(dir/(r.id+".finish"));unsigned skip=0,delay=0;
++ void open(const std::filesystem::path&directory){dir=directory;std::error_code ec;std::filesystem::create_directories(dir,ec);entries.clear();if(ec)return;for(const auto&e:std::filesystem::directory_iterator(dir,ec)){if(e.path().extension()!=".txt")continue;SavedRoute r;r.id=e.path().stem().string();if(!loadRoute(e.path(),r.points,&r.input))continue;inheritCoincidentSpeedLimits(r.points);std::ifstream m(dir/(r.id+".meta"));if(!(m>>r.color>>std::quoted(r.name))||r.color>0xffffff||r.name.empty()||r.name.size()>160){r.color=randomRouteColor();r.name=u8"Маршрут "+r.id;metadata(r.id,r.name,r.color);}{std::ifstream fin(dir/(r.id+".finish"));unsigned skip=0,delay=0;
+ if(fin>>skip>>delay){EndpointSettings candidate{skip,delay};if(validEndpointSettings(candidate))r.endpoints=candidate;}}
+ entries.push_back(std::move(r));}std::sort(entries.begin(),entries.end(),[](const auto&a,const auto&b){return a.id<b.id;});}
+- bool add(const std::vector<Point>&points,const std::string&name="",uint32_t color=0,const RouteInputs*input=nullptr){SavedRoute r;r.id=std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());while(std::filesystem::exists(dir/(r.id+".txt")))r.id+='1';r.name=name.empty()?u8"Маршрут "+std::to_string(entries.size()+1):name;r.color=color?color:randomRouteColor();while(std::any_of(entries.begin(),entries.end(),[&](const auto&e){return e.color==r.color;}))r.color=randomRouteColor();r.points=points;if(input)r.input=*input;auto file=dir/(r.id+".txt"),temp=file;temp+=".tmp";if(!writeRoute(temp,points,input)||!metadata(r.id,r.name,r.color)||!replaceRouteFile(temp,file))return false;entries.push_back(std::move(r));return true;}
++ bool add(const std::vector<Point>&points,const std::string&name="",uint32_t color=0,const RouteInputs*input=nullptr){SavedRoute r;r.id=std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());while(std::filesystem::exists(dir/(r.id+".txt")))r.id+='1';r.name=name.empty()?u8"Маршрут "+std::to_string(entries.size()+1):name;r.color=color?color:randomRouteColor();while(std::any_of(entries.begin(),entries.end(),[&](const auto&e){return e.color==r.color;}))r.color=randomRouteColor();r.points=points;inheritCoincidentSpeedLimits(r.points);if(input)r.input=*input;auto file=dir/(r.id+".txt"),temp=file;temp+=".tmp";if(!writeRoute(temp,r.points,input)||!metadata(r.id,r.name,r.color)||!replaceRouteFile(temp,file))return false;entries.push_back(std::move(r));return true;}
+  std::filesystem::path file(size_t index)const{return index<entries.size()?dir/(entries[index].id+".txt"):std::filesystem::path{};}
+ 
+  std::string nextJoinedRouteName()const{
+--- a/src/route_sections.hpp
++++ b/src/route_sections.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "route.hpp"
++#include "section_overlap.hpp"
+ #include "route_progress_lock.hpp"
+ #include <string>
+ // Parameters belong to the incoming edge of a point, like the gear direction.
+@@ -49,7 +50,7 @@
+ }
+ inline bool editRouteSection(std::vector<Point>&r,size_t from,size_t to,float kmh,bool ignore,bool preserveIgnore=false){
+  if(from>to||to+1>=r.size()||!std::isfinite(kmh)||kmh<0||kmh>3600)return false;
+- for(size_t i=from+1;i<=to+1;i++){r[i].speedLimit=kmh/3.6f;if(!preserveIgnore)r[i].ignoreObstacles=ignore;}
++ for(size_t i:coincidentSectionPoints(r,from,to)){r[i].speedLimit=kmh/3.6f;if(!preserveIgnore)r[i].ignoreObstacles=ignore;}
+  return true;
+ }
+ inline bool parseSectionEdit(const std::wstring&a,const std::wstring&b,const std::wstring&v,const std::wstring&i,const std::wstring&count,size_t points,size_t&from,size_t&to,float&speed,bool&ignore){
+--- /dev/null
++++ b/src/section_overlap.hpp
+@@ -0,0 +1,37 @@
++#pragma once
++#include "route.hpp"
++// Speed belongs to an incoming edge. Identical traversals in the same gear
++// and direction are one visible section, including across joined laps.
++inline bool sameSpeedSection(const Point& a,const Point& b,const Point& c,const Point& d){
++    if(b.direction!=d.direction)return false;
++    const double x=(double(a.x)+b.x)*.5,y=(double(a.y)+b.y)*.5,z=(double(a.z)+b.z)*.5;
++    if(x<std::min(c.x,d.x)-.5||x>std::max(c.x,d.x)+.5||y<std::min(c.y,d.y)-.5||y>std::max(c.y,d.y)+.5||z<std::min(c.z,d.z)-.5||z>std::max(c.z,d.z)+.5)return false;
++    const double ax=double(b.x)-a.x,ay=double(b.y)-a.y,bx=double(d.x)-c.x,by=double(d.y)-c.y;
++    const double aa=ax*ax+ay*ay,bb=bx*bx+by*by;
++    if(aa<.000001||bb<.000001||ax*bx+ay*by<.98*std::sqrt(aa*bb))return false;
++    // Sample the target edge midpoint so merely touching section endpoints
++    // cannot spread the setting to the next unselected edge.
++    const double t=((x-c.x)*bx+(y-c.y)*by)/bb;
++    return t>=-.00001&&t<=1.00001&&std::hypot(x-c.x-bx*t,y-c.y-by*t)<=.5&&
++        std::abs(z-c.z-(double(d.z)-c.z)*t)<=.5;
++}
++inline std::vector<size_t> coincidentSectionPoints(const std::vector<Point>& points,size_t from,size_t to){
++    std::vector<size_t> result;if(points.size()<2||from>to||to>=points.size()-1)return result;
++    for(size_t i=1;i<points.size();++i){
++        if(i>=from+1&&i<=to+1){result.push_back(i);continue;}
++        for(size_t j=from;j<=to;++j)if(sameSpeedSection(points[i-1],points[i],points[j],points[j+1])){result.push_back(i);break;}
++    }
++    return result;
++}
++inline size_t inheritCoincidentSpeedLimits(std::vector<Point>& points){
++    std::vector<size_t> marked;for(size_t i=1;i<points.size();++i)if(points[i].speedLimit>0)marked.push_back(i);
++    size_t changed=0;
++    for(size_t i=1;i<points.size();++i){
++        if(points[i].speedLimit>0)continue;
++        float speed=0;
++        for(auto j:marked)if(sameSpeedSection(points[i-1],points[i],points[j-1],points[j]))
++            speed=speed>0?std::min(speed,points[j].speedLimit):points[j].speedLimit;
++        if(speed>0){points[i].speedLimit=speed;++changed;}
++    }
++    return changed;
++}
+--- a/src/speed_profile.hpp
++++ b/src/speed_profile.hpp
+@@ -48,8 +48,14 @@
+ struct RouteCruiseBrake {
+     bool latched=false;
+     void reset(){latched=false;}
+-    float update(float actual,float target,bool cruise){
++    float update(float actual,float target,bool cruise,bool explicitLimit=false){
+         const float excess=actual-target;
++        if(explicitLimit){
++            if(latched&&excess<=.05f)latched=false;
++            if(!latched&&excess>.2f)latched=true;
++            const float duty=latched?std::clamp((excess-.05f)*.9f,.12f,1.f):0.f;
++            return cruise?duty:std::max(duty,routeBrakeDuty(actual,target,false));
++        }
+         if(!cruise){reset();return routeBrakeDuty(actual,target,false);}
+         if(latched&&excess<=.55f)latched=false;
+         if(!latched&&excess>1.4f)latched=true;
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.32',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.33',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.32</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.33</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
