@@ -1,0 +1,30 @@
+const fs=require('node:fs');
+const vm=require('node:vm');
+const assert=require('node:assert/strict');
+const path=require('node:path');
+const source=fs.readFileSync(path.join(process.env.APIL_SOURCE,'ui/route-editor.js'),'utf8');
+const math=source.split('// CORRECTION_MATH_BEGIN')[1].split('// CORRECTION_MATH_END')[0];
+const ctx={};vm.createContext(ctx);vm.runInContext(math+'\nglobalThis.preview=correctionPreview;',ctx);
+const p=(x,y=0,z=10)=>[x,y,z,0,0,0];
+const route=[p(0),p(100),p(100,100),p(0,100),p(0),p(100)];
+let result=ctx.preview(route,0,.5,0,20,false,25);
+const centers=(a,y)=>a.filter(p=>Math.abs(p[0]-50)<.001&&Math.abs(p[1]-y)<.001).length;
+assert.equal(centers(result,20),2);assert.equal(centers(result,0),0);assert.equal(result.length,16);
+for(let i=0;i<7;i++)assert.equal(JSON.stringify(result[i]),JSON.stringify(result[i+9]));
+const split=route.map(p=>p.slice());split[4][1]=split[5][1]=1;
+assert.equal(centers(ctx.preview(split,0,.5,0,20,false,25),20),2);
+const lane=route.map(p=>p.slice());lane[4][1]=lane[5][1]=4;
+result=ctx.preview(lane,0,.5,0,20,false,25);assert.equal(result.at(-1)[1],4);assert.equal(centers(result,20),1);
+const bridge=route.map(p=>p.slice());bridge[4][2]=bridge[5][2]=14;
+result=ctx.preview(bridge,0,.5,0,20,false,25);assert.equal(result.at(-1)[1],0);assert.equal(centers(result,20),1);
+const crossing=[p(0),p(100),p(50,-50),p(50),p(50,50)];
+result=ctx.preview(crossing,0,.5,0,20,false,25);assert.equal(centers(result,20),1);assert.equal(centers(result,0),1);
+if(process.env.APIL_CORRECTION_FIXTURE){
+ const f=JSON.parse(fs.readFileSync(process.env.APIL_CORRECTION_FIXTURE,'utf8'));
+ const actual=ctx.preview(f.source,f.edge,f.t,f.dx,f.dy,false,f.radius);
+ assert.equal(actual.length,f.result.length,'native/preview point counts match');let error=0;
+ for(let i=0;i<actual.length;i++)for(let k=0;k<3;k++)error=Math.max(error,Math.abs(actual[i][k]-f.result[i][k]));
+ assert.ok(error<.003,'native/preview geometry differs by '+error);
+ console.log('PASS: recorded route native/preview parity, maximum error '+error.toFixed(6)+' m');
+}
+console.log('PASS: correction preview replaces repeated passes; separate lane, bridge and crossing preserved');
