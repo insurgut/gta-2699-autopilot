@@ -37,146 +37,121 @@
                  const float throttle=reverseSection?(reversePedals.gas?1.f:0.f):gpsDriving?std::clamp((output.targetSpeed-speed-.18f)*.6f,0.0f,1.0f):
                      routeThrottleDuty(speed,requestedTarget,output.targetSpeed,clearCruise);
 --- /dev/null
-+++ b/src/joined_speed_tests.cpp
-@@ -0,0 +1,58 @@
-+#include "route_sections.hpp"
++++ b/src/joined_tail.hpp
+@@ -0,0 +1,55 @@
++#pragma once
++#include "route.hpp"
++inline Point joinedInterpolate(const Point& a,const Point& b,float t){
++    auto p=b;p.x=a.x+(b.x-a.x)*t;p.y=a.y+(b.y-a.y)*t;p.z=a.z+(b.z-a.z)*t;return p;
++}
++inline bool joinedSample(const std::vector<Point>& points,size_t edge,float t,float meters,Point& out){
++    Point cursor=joinedInterpolate(points[edge],points[edge+1],t);
++    for(size_t i=edge+1;i<points.size();++i){
++        const float length=distance(cursor,points[i]);
++        if(meters<=length&&length>.00001f){out=joinedInterpolate(cursor,points[i],meters/length);return true;}
++        meters-=length;cursor=points[i];
++    }
++    return false;
++}
++inline bool joinedPrefixRepeats(const std::vector<Point>& points,size_t edge,float t){
++    Point reference[4];for(size_t k=0;k<4;++k)if(!joinedSample(points,0,0,20.f+5.f*k,reference[k]))return false;
++    // A small correction around the closure can leave a short wiggle before
++    // the old prefix resumes. Verify a continuous 15 m match after it.
++    Point cursor=joinedInterpolate(points[edge],points[edge+1],t);float arc=0;
++    for(size_t i=edge+1;i<points.size()&&arc<70;++i){
++        const auto& b=points[i];float dx=b.x-cursor.x,dy=b.y-cursor.y,dz=b.z-cursor.z,n=dx*dx+dy*dy+dz*dz;
++        if(n>.000001f){
++            const float f=std::clamp(((reference[0].x-cursor.x)*dx+(reference[0].y-cursor.y)*dy+(reference[0].z-cursor.z)*dz)/n,0.f,1.f);
++            const auto hit=joinedInterpolate(cursor,b,f);
++            if(distance(hit,reference[0])<=.75f){
++                const float sourceT=(i==edge+1?t+(1-t)*f:f);bool same=true;
++                for(size_t k=0;k<4;++k){Point sample{};if(!joinedSample(points,i-1,sourceT,5.f*k,sample)||sample.direction!=reference[k].direction||distance(sample,reference[k])>.75f){same=false;break;}}
++                if(same)return true;
++            }
++        }
++        arc+=std::sqrt(n);cursor=b;
++    }
++    return false;
++}
++inline size_t trimRepeatedJoinedTail(std::vector<Point>& points,size_t minimumSeam=0){
++    if(points.size()<4)return 0;
++    const auto start=points.front();float sx=0,sy=0;
++    for(size_t i=1;i<points.size();++i)if(std::hypot(points[i].x-start.x,points[i].y-start.y)>2){sx=points[i].x-start.x;sy=points[i].y-start.y;break;}
++    float traveled=0;
++    for(size_t i=0;i+1<points.size();++i){
++        const auto a=points[i],b=points[i+1];const float length=distance(a,b);traveled+=length;
++        if(i<minimumSeam||traveled<100||b.direction!=points[1].direction)continue;
++        const float dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,n=dx*dx+dy*dy+dz*dz;
++        const float norm=std::hypot(dx,dy)*std::hypot(sx,sy);if(n<.000001f||norm<.001f||dx*sx+dy*sy<.95f*norm)continue;
++        const float raw=((start.x-a.x)*dx+(start.y-a.y)*dy+(start.z-a.z)*dz)/n;if(raw<-.05f||raw>1.05f)continue;
++        const float t=std::clamp(raw,0.f,1.f);if(traveled-length+length*t<100||distance(joinedInterpolate(a,b,t),start)>.75f||!joinedPrefixRepeats(points,i,t))continue;
++        auto closing=t<=.0001f?a:b;if(t>.0001f&&t<.9999f){closing.waitMs=0;closing.enterCount=0;}
++        closing.x=start.x;closing.y=start.y;closing.z=start.z;
++        std::vector<Point> result(points.begin(),points.begin()+i+1);
++        if(distance(result.back(),closing)<.01f)result.back()=closing;else result.push_back(closing);
++        if(result.size()<2||result.size()>=points.size())continue;
++        const auto removed=points.size()-result.size();points=std::move(result);return removed;
++    }
++    return 0;
++}
+--- /dev/null
++++ b/src/joined_tail_tests.cpp
+@@ -0,0 +1,38 @@
++#include "route_merge.hpp"
 +#include "route_catalog.hpp"
 +#include "speed_profile.hpp"
 +#include <cassert>
 +#include <iostream>
-+
 +static void checkGovernor(float target){
-+    RouteCruiseBrake brake;
-+    assert(brake.update(target+.8f,target,true,true)>0);
++    RouteCruiseBrake brake;assert(brake.update(target+.8f,target,true,true)>0);
 +    assert(routeThrottleDuty(target+.8f,target,target,true)==0);
 +    assert(brake.update(target+.04f,target,true,true)==0);
 +    float speed=target+8;
-+    for(unsigned i=0;i<1000;++i){
-+        const float braking=brake.update(speed,target,true,true);
-+        const float gas=braking>0?0:routeThrottleDuty(speed,target,target,true);
-+        speed=std::max(0.f,speed+(gas*2.5f-braking*4.f-.12f)*.05f);
-+    }
++    for(unsigned i=0;i<1000;++i){const float braking=brake.update(speed,target,true,true),gas=braking>0?0:routeThrottleDuty(speed,target,target,true);speed=std::max(0.f,speed+(gas*2.5f-braking*4.f-.12f)*.05f);}
 +    assert(speed<=target+.21f&&speed>target-1);
 +}
 +int main(int argc,char** argv){
-+    if(argc==4){
-+        std::vector<Point> route;assert(loadRoute(argv[1],route));
-+        const size_t from=std::stoull(argv[2]),to=std::stoull(argv[3]);assert(to+1<route.size());
-+        const float cap=route[from+1].speedLimit;assert(cap>0);
-+        const auto targets=coincidentSectionPoints(route,from,to);size_t missing=0;
-+        for(auto i:targets)if(route[i].speedLimit==0)++missing;
-+        assert(missing>0);const size_t restored=inheritCoincidentSpeedLimits(route);
-+        for(auto i:targets)assert(std::abs(route[i].speedLimit-cap)<.001f);
-+        checkGovernor(cap);
-+        std::cout<<"Recorded joined route: restored="<<restored<<"; missing in selected corridor="<<missing<<"; cap="<<cap*3.6f<<" km/h; governor passed\n";return 0;
++    if(argc==4&&std::string(argv[1])=="--clean"){
++        std::vector<Point> route;RouteInputs input;assert(loadRoute(argv[2],route,&input));const auto before=route.size();
++        const auto removed=trimRepeatedJoinedTail(route);assert(removed>0&&distance(route.front(),route.back())<.01f);
++        RouteInputs timing;timing.pace=input.pace==RecordedPace::Unavailable?RecordedPace::Unavailable:RecordedPace::Disabled;
++        assert(writeRoute(argv[3],route,&timing));std::vector<Point> reopened;assert(loadRoute(argv[3],reopened)&&reopened.size()==route.size());
++        assert(trimRepeatedJoinedTail(reopened)==0);checkGovernor(25);
++        std::cout<<"Cleaned joined route: before="<<before<<" after="<<route.size()<<" removed="<<removed<<"; closure, reload, idempotence and 90 km/h governor passed\n";return 0;
 +    }
-+    std::vector<Point> route{{0,0,1,8},{50,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8},{50,0,1,8},{100,0,1,8}};
-+    route[6].enterCount=1;route[6].waitMs=1200;route[6].noRecordedBraking=true;
-+    assert(editRouteSection(route,0,1,90,true));assert(route[1].speedLimit==25&&route[2].speedLimit==25&&route[6].speedLimit==25&&route[7].speedLimit==25);
-+    assert(route[6].enterCount==1&&route[6].waitMs==1200&&route[6].noRecordedBraking&&route[6].ignoreObstacles);
-+    assert(editRouteSection(route,0,1,40,false,true));assert(route[6].ignoreObstacles&&std::abs(route[6].speedLimit-40/3.6f)<.001f);
-+    assert(editRouteSection(route,0,1,0,false));assert(route[6].speedLimit==0&&!route[6].ignoreObstacles);
-+    route[1].speedLimit=route[2].speedLimit=25;assert(inheritCoincidentSpeedLimits(route)==2);assert(route[6].speedLimit==25&&route[7].speedLimit==25);
-+    assert(inheritCoincidentSpeedLimits(route)==0);
-+    auto other=route;other[6].speedLimit=other[7].speedLimit=0;other[5].y=other[6].y=other[7].y=4;assert(inheritCoincidentSpeedLimits(other)==0);
-+    other=route;other[6].speedLimit=other[7].speedLimit=0;other[5].z=other[6].z=other[7].z=5;assert(inheritCoincidentSpeedLimits(other)==0);
-+    other=route;other[6].speedLimit=other[7].speedLimit=0;other[6].direction=other[7].direction=-1;assert(inheritCoincidentSpeedLimits(other)==0);
-+    std::vector<Point> opposite{{0,0,1,8},{100,0,1,8},{100,0,1,8},{0,0,1,8}};opposite[1].speedLimit=25;assert(inheritCoincidentSpeedLimits(opposite)==0);
-+    // Explicit, different settings are preserved on load; a new user edit
-+    // consistently replaces all coincident passages of that visible section.
-+    other=route;other[6].speedLimit=10;inheritCoincidentSpeedLimits(other);assert(other[6].speedLimit==10);
-+    assert(editRouteSection(other,0,1,90,false));assert(other[6].speedLimit==25);
-+    const auto dir=std::filesystem::temp_directory_path()/("apil-joined-speed-"+std::to_string(inputClock()));
-+    std::filesystem::create_directories(dir);auto raw=route;raw[6].speedLimit=raw[7].speedLimit=0;assert(writeRoute(dir/"one.txt",raw));
-+    RouteCatalog catalog;catalog.open(dir);assert(catalog.entries.size()==1&&catalog.entries[0].points[6].speedLimit==25);
-+    std::vector<Point> disk;assert(loadRoute(dir/"one.txt",disk)&&disk[6].speedLimit==0); // Loading never rewrites user files.
-+    assert(editRouteSection(catalog.entries[0].points,0,1,50,false));assert(catalog.update(0,catalog.entries[0].points));
-+    catalog.open(dir);assert(std::abs(catalog.entries[0].points[6].speedLimit-50/3.6f)<.001f);
-+    std::filesystem::remove_all(dir);
-+    checkGovernor(25);checkGovernor(10);
-+    RouteCruiseBrake old;assert(old.update(25.8f,25,true)==0); // Existing unrestricted cruise band is retained.
-+    std::cout<<"PASS: directed coincident limits, existing joined route repair, edit/reset/persistence, policies/actions, lane/height/gear/opposite exclusions and explicit speed governor\n";
++    std::vector<Point> lap{{0,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8}};
++    auto doubled=lap;doubled.insert(doubled.end(),lap.begin()+1,lap.end());doubled[1].enterCount=1;doubled[1].speedLimit=25;doubled[1].ignoreObstacles=true;
++    assert(trimRepeatedJoinedTail(doubled)==4&&doubled.size()==5);
++    assert(doubled[1].enterCount==1&&doubled[1].speedLimit==25&&doubled[1].ignoreObstacles);assert(trimRepeatedJoinedTail(doubled)==0);
++    auto partial=lap;partial.push_back({40,0,1,8});partial.push_back({80,0,1,8});assert(trimRepeatedJoinedTail(partial)==2&&partial.size()==5);
++    auto ordinary=lap;assert(trimRepeatedJoinedTail(ordinary)==0);
++    std::vector<Point> lead{{0,0,1,8},{0,0,1,8},{200,0,1,8},{300,0,1,8}};assert(trimRepeatedJoinedTail(lead)==0);
++    auto other=lap;other.push_back({0,-100,1,8});other.push_back({100,-100,1,8});assert(trimRepeatedJoinedTail(other)==0);
++    auto bridge=lap;bridge[4].z=5;bridge.push_back({100,0,5,8});assert(trimRepeatedJoinedTail(bridge)==0);
++    auto reverse=lap;reverse.push_back({100,0,1,8,0,-1});assert(trimRepeatedJoinedTail(reverse)==0);
++    auto after=lap;after.insert(after.end(),lap.begin()+1,lap.end());const auto count=after.size();assert(trimRepeatedJoinedTail(after,5)==0&&after.size()==count);
++    std::vector<Point> prefix{{0,0,1,8},{50,0,1,8}},target{{50,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8},{50,0,1,8},{100,0,1,8}};
++    std::vector<Point> joined;assert(mergeRoutePoints(prefix,target,joined));assert(joined.size()==6&&distance(joined.front(),joined.back())<.01f);
++    checkGovernor(25);checkGovernor(10);RouteCruiseBrake old;assert(old.update(25.8f,25,true)==0);
++    std::cout<<"PASS: full/partial repeated tail removed, preserved speed/actions, closure/idempotence, distinct/bridge/reverse/seam guards, join integration and explicit governor\n";
 +}
---- a/src/route_catalog.hpp
-+++ b/src/route_catalog.hpp
+--- a/src/route_merge.hpp
++++ b/src/route_merge.hpp
 @@ -1,5 +1,6 @@
  #pragma once
  #include "route.hpp"
-+#include "section_overlap.hpp"
- #include "endpoint_settings.hpp"
- #include <random>
- #include <cstdint>
-@@ -43,10 +44,10 @@
-  }
- public:
-  std::vector<SavedRoute> entries;
-- void open(const std::filesystem::path&directory){dir=directory;std::error_code ec;std::filesystem::create_directories(dir,ec);entries.clear();if(ec)return;for(const auto&e:std::filesystem::directory_iterator(dir,ec)){if(e.path().extension()!=".txt")continue;SavedRoute r;r.id=e.path().stem().string();if(!loadRoute(e.path(),r.points,&r.input))continue;std::ifstream m(dir/(r.id+".meta"));if(!(m>>r.color>>std::quoted(r.name))||r.color>0xffffff||r.name.empty()||r.name.size()>160){r.color=randomRouteColor();r.name=u8"Маршрут "+r.id;metadata(r.id,r.name,r.color);}{std::ifstream fin(dir/(r.id+".finish"));unsigned skip=0,delay=0;
-+ void open(const std::filesystem::path&directory){dir=directory;std::error_code ec;std::filesystem::create_directories(dir,ec);entries.clear();if(ec)return;for(const auto&e:std::filesystem::directory_iterator(dir,ec)){if(e.path().extension()!=".txt")continue;SavedRoute r;r.id=e.path().stem().string();if(!loadRoute(e.path(),r.points,&r.input))continue;inheritCoincidentSpeedLimits(r.points);std::ifstream m(dir/(r.id+".meta"));if(!(m>>r.color>>std::quoted(r.name))||r.color>0xffffff||r.name.empty()||r.name.size()>160){r.color=randomRouteColor();r.name=u8"Маршрут "+r.id;metadata(r.id,r.name,r.color);}{std::ifstream fin(dir/(r.id+".finish"));unsigned skip=0,delay=0;
- if(fin>>skip>>delay){EndpointSettings candidate{skip,delay};if(validEndpointSettings(candidate))r.endpoints=candidate;}}
- entries.push_back(std::move(r));}std::sort(entries.begin(),entries.end(),[](const auto&a,const auto&b){return a.id<b.id;});}
-- bool add(const std::vector<Point>&points,const std::string&name="",uint32_t color=0,const RouteInputs*input=nullptr){SavedRoute r;r.id=std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());while(std::filesystem::exists(dir/(r.id+".txt")))r.id+='1';r.name=name.empty()?u8"Маршрут "+std::to_string(entries.size()+1):name;r.color=color?color:randomRouteColor();while(std::any_of(entries.begin(),entries.end(),[&](const auto&e){return e.color==r.color;}))r.color=randomRouteColor();r.points=points;if(input)r.input=*input;auto file=dir/(r.id+".txt"),temp=file;temp+=".tmp";if(!writeRoute(temp,points,input)||!metadata(r.id,r.name,r.color)||!replaceRouteFile(temp,file))return false;entries.push_back(std::move(r));return true;}
-+ bool add(const std::vector<Point>&points,const std::string&name="",uint32_t color=0,const RouteInputs*input=nullptr){SavedRoute r;r.id=std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());while(std::filesystem::exists(dir/(r.id+".txt")))r.id+='1';r.name=name.empty()?u8"Маршрут "+std::to_string(entries.size()+1):name;r.color=color?color:randomRouteColor();while(std::any_of(entries.begin(),entries.end(),[&](const auto&e){return e.color==r.color;}))r.color=randomRouteColor();r.points=points;inheritCoincidentSpeedLimits(r.points);if(input)r.input=*input;auto file=dir/(r.id+".txt"),temp=file;temp+=".tmp";if(!writeRoute(temp,r.points,input)||!metadata(r.id,r.name,r.color)||!replaceRouteFile(temp,file))return false;entries.push_back(std::move(r));return true;}
-  std::filesystem::path file(size_t index)const{return index<entries.size()?dir/(entries[index].id+".txt"):std::filesystem::path{};}
++#include "joined_tail.hpp"
+ // Only join the actual end of A to the actual start of B; do not infer a
+ // connector across a median, a bridge, an opposing lane or a large gap.
+ inline bool mergeRoutePoints(const std::vector<Point>&a,const std::vector<Point>&b,std::vector<Point>&out){
+@@ -30,6 +31,7 @@
+         joined.push_back(seam);joined.insert(joined.end(),b.begin()+1,b.end());
+     }
+     if(!std::all_of(joined.begin(),joined.end(),[](const Point&p){return valid(p);}))return false;
++    trimRepeatedJoinedTail(joined,a.size()-1);
+     out=std::move(joined);return true;
+ }
  
-  std::string nextJoinedRouteName()const{
---- a/src/route_sections.hpp
-+++ b/src/route_sections.hpp
-@@ -1,5 +1,6 @@
- #pragma once
- #include "route.hpp"
-+#include "section_overlap.hpp"
- #include "route_progress_lock.hpp"
- #include <string>
- // Parameters belong to the incoming edge of a point, like the gear direction.
-@@ -49,7 +50,7 @@
- }
- inline bool editRouteSection(std::vector<Point>&r,size_t from,size_t to,float kmh,bool ignore,bool preserveIgnore=false){
-  if(from>to||to+1>=r.size()||!std::isfinite(kmh)||kmh<0||kmh>3600)return false;
-- for(size_t i=from+1;i<=to+1;i++){r[i].speedLimit=kmh/3.6f;if(!preserveIgnore)r[i].ignoreObstacles=ignore;}
-+ for(size_t i:coincidentSectionPoints(r,from,to)){r[i].speedLimit=kmh/3.6f;if(!preserveIgnore)r[i].ignoreObstacles=ignore;}
-  return true;
- }
- inline bool parseSectionEdit(const std::wstring&a,const std::wstring&b,const std::wstring&v,const std::wstring&i,const std::wstring&count,size_t points,size_t&from,size_t&to,float&speed,bool&ignore){
---- /dev/null
-+++ b/src/section_overlap.hpp
-@@ -0,0 +1,37 @@
-+#pragma once
-+#include "route.hpp"
-+// Speed belongs to an incoming edge. Identical traversals in the same gear
-+// and direction are one visible section, including across joined laps.
-+inline bool sameSpeedSection(const Point& a,const Point& b,const Point& c,const Point& d){
-+    if(b.direction!=d.direction)return false;
-+    const double x=(double(a.x)+b.x)*.5,y=(double(a.y)+b.y)*.5,z=(double(a.z)+b.z)*.5;
-+    if(x<std::min(c.x,d.x)-.5||x>std::max(c.x,d.x)+.5||y<std::min(c.y,d.y)-.5||y>std::max(c.y,d.y)+.5||z<std::min(c.z,d.z)-.5||z>std::max(c.z,d.z)+.5)return false;
-+    const double ax=double(b.x)-a.x,ay=double(b.y)-a.y,bx=double(d.x)-c.x,by=double(d.y)-c.y;
-+    const double aa=ax*ax+ay*ay,bb=bx*bx+by*by;
-+    if(aa<.000001||bb<.000001||ax*bx+ay*by<.98*std::sqrt(aa*bb))return false;
-+    // Sample the target edge midpoint so merely touching section endpoints
-+    // cannot spread the setting to the next unselected edge.
-+    const double t=((x-c.x)*bx+(y-c.y)*by)/bb;
-+    return t>=-.00001&&t<=1.00001&&std::hypot(x-c.x-bx*t,y-c.y-by*t)<=.5&&
-+        std::abs(z-c.z-(double(d.z)-c.z)*t)<=.5;
-+}
-+inline std::vector<size_t> coincidentSectionPoints(const std::vector<Point>& points,size_t from,size_t to){
-+    std::vector<size_t> result;if(points.size()<2||from>to||to>=points.size()-1)return result;
-+    for(size_t i=1;i<points.size();++i){
-+        if(i>=from+1&&i<=to+1){result.push_back(i);continue;}
-+        for(size_t j=from;j<=to;++j)if(sameSpeedSection(points[i-1],points[i],points[j],points[j+1])){result.push_back(i);break;}
-+    }
-+    return result;
-+}
-+inline size_t inheritCoincidentSpeedLimits(std::vector<Point>& points){
-+    std::vector<size_t> marked;for(size_t i=1;i<points.size();++i)if(points[i].speedLimit>0)marked.push_back(i);
-+    size_t changed=0;
-+    for(size_t i=1;i<points.size();++i){
-+        if(points[i].speedLimit>0)continue;
-+        float speed=0;
-+        for(auto j:marked)if(sameSpeedSection(points[i-1],points[i],points[j-1],points[j]))
-+            speed=speed>0?std::min(speed,points[j].speedLimit):points[j].speedLimit;
-+        if(speed>0){points[i].speedLimit=speed;++changed;}
-+    }
-+    return changed;
-+}
 --- a/src/speed_profile.hpp
 +++ b/src/speed_profile.hpp
 @@ -48,8 +48,14 @@
@@ -217,3 +192,57 @@
  <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
  <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
  <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
+--- a/ui/route-editor.js
++++ b/ui/route-editor.js
+@@ -574,11 +574,50 @@
+       return best;
+   }
+   // CHAIN_MATH_BEGIN
++  // JOINED_TAIL_BEGIN
++  function trimJoinedTail(points,minimumSeam=0){
++      if(points.length<4)return points;
++      const start=points[0];let sx=0,sy=0;
++      for(let i=1;i<points.length;i++)if(Math.hypot(points[i][0]-start[0],points[i][1]-start[1])>2){sx=points[i][0]-start[0];sy=points[i][1]-start[1];break;}
++      const lerp=(a,b,t)=>{const p=b.slice();for(let k=0;k<3;k++)p[k]=a[k]+(b[k]-a[k])*t;return p;};
++      const gap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
++      function sample(edge,t,meters){let cursor=lerp(points[edge],points[edge+1],t);for(let i=edge+1;i<points.length;i++){const length=gap(cursor,points[i]);if(meters<=length&&length>.00001)return lerp(cursor,points[i],meters/length);meters-=length;cursor=points[i];}return null;}
++      function repeats(edge,t){
++          const ref=[20,25,30,35].map(d=>sample(0,0,d));if(ref.some(p=>!p))return false;
++          let cursor=lerp(points[edge],points[edge+1],t),arc=0;
++          for(let i=edge+1;i<points.length&&arc<70;i++){
++              const b=points[i],dx=b[0]-cursor[0],dy=b[1]-cursor[1],dz=b[2]-cursor[2],n=dx*dx+dy*dy+dz*dz;
++              if(n>.000001){const f=Math.max(0,Math.min(1,((ref[0][0]-cursor[0])*dx+(ref[0][1]-cursor[1])*dy+(ref[0][2]-cursor[2])*dz)/n));
++                  if(gap(lerp(cursor,b,f),ref[0])<=.75){const sourceT=i===edge+1?t+(1-t)*f:f;
++                      if(ref.every((p,k)=>{const q=sample(i-1,sourceT,5*k);return q&&q[3]===p[3]&&gap(q,p)<=.75;}))return true;
++                  }
++              }
++              arc+=Math.sqrt(n);cursor=b;
++          }
++          return false;
++      }
++      let traveled=0;
++      for(let i=0;i+1<points.length;i++){
++          const a=points[i],b=points[i+1],length=gap(a,b);traveled+=length;
++          if(i<minimumSeam||traveled<100||b[3]!==points[1][3])continue;
++          const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],n=dx*dx+dy*dy+dz*dz,norm=Math.hypot(dx,dy)*Math.hypot(sx,sy);
++          if(n<.000001||norm<.001||dx*sx+dy*sy<.95*norm)continue;
++          const raw=((start[0]-a[0])*dx+(start[1]-a[1])*dy+(start[2]-a[2])*dz)/n;if(raw<-.05||raw>1.05)continue;
++          const t=Math.max(0,Math.min(1,raw));if(traveled-length+length*t<100||gap(lerp(a,b,t),start)>.75||!repeats(i,t))continue;
++          const closing=(t<=.0001?a:b).slice();if(t>.0001&&t<.9999){closing[4]=0;closing[5]=0;}
++          for(let k=0;k<3;k++)closing[k]=start[k];
++          const result=points.slice(0,i+1);if(gap(result.at(-1),closing)<.01)result[result.length-1]=closing;else result.push(closing);
++          if(result.length>=2&&result.length<points.length)return result;
++      }
++      return points;
++  }
++  // JOINED_TAIL_END
++
+   function appendPreview(a,exit,b,entry){
+       const reason=joinCheck(a,exit,b,entry);if(reason)return {error:reason};
+       const points=a.slice(0,exit+1),same=joinDistance(a[exit],b[entry])<=.05;
+       if(same){const seam=points[exit].slice();seam[4]+=b[entry][4];seam[5]+=b[entry][5];points[exit]=seam;}
+-      return {points:points.concat(b.slice(entry+(same?1:0))),seam:exit+(same?0:1)};
++      return {points:trimJoinedTail(points.concat(b.slice(entry+(same?1:0))),exit),seam:exit+(same?0:1)};
+   }
+   // CHAIN_MATH_END
+   function pickOverviewPoint(x,y){

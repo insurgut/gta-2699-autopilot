@@ -1,4 +1,4 @@
-"""APIL 0.2.33: apply explicit section speed to directed coincident joined passes."""
+"""APIL 0.2.33: remove repeated joined tails and enforce explicit section speeds."""
 from pathlib import Path, PurePosixPath
 from zipfile import ZipFile, ZIP_DEFLATED
 from tempfile import TemporaryDirectory
@@ -27,7 +27,7 @@ with TemporaryDirectory(prefix='joined-speed-',dir=archive.resolve().parent.pare
     subprocess.run(['git','-c','core.autocrlf=false','apply','--check',str(patch)],cwd=root,check=True)
     subprocess.run(['git','-c','core.autocrlf=false','apply','--whitespace=nowarn',str(patch)],cwd=root,check=True)
     files={p.relative_to(root).as_posix():p.read_bytes() for p in root.rglob('*') if p.is_file() and '.git' not in p.relative_to(root).parts}
-    assert b'inheritCoincidentSpeedLimits' in files['src/section_overlap.hpp']
+    assert b'trimRepeatedJoinedTail' in files['src/joined_tail.hpp']
     assert b'explicitSectionLimit' in files['src/controller.cpp']
     assert b'apilVersion[]="0.2.33"' in files['src/apil_release.hpp']
     assert b'editReverseRouteSection' in files['src/reverse_sections.hpp']
@@ -36,4 +36,4 @@ with ZipFile(temporary,'w',compression=ZIP_DEFLATED,compresslevel=6) as z:
     for name,body in sorted(files.items()):z.writestr(name,body)
 with ZipFile(temporary) as z:assert z.testzip() is None
 os.replace(temporary,archive)
-print('APIL 0.2.33: joined section speeds and explicit governor applied')
+print('APIL 0.2.33: joined tail cleanup and explicit governor applied')
