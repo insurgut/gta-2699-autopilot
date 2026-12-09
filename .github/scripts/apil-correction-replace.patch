@@ -36,12 +36,12 @@
 +            }
 +        }
 +    }
-+    bool near(Point a,Point b)const{return std::max(a.x,b.x)>=minX-width&&std::min(a.x,b.x)<=maxX+width&&std::max(a.y,b.y)>=minY-width&&std::min(a.y,b.y)<=maxY+width;}
++    bool overlapsBounds(Point a,Point b)const{return std::max(a.x,b.x)>=minX-width&&std::min(a.x,b.x)<=maxX+width&&std::max(a.y,b.y)>=minY-width&&std::min(a.y,b.y)<=maxY+width;}
 +    static bool aligned(float ax,float ay,float bx,float by){
 +        const float norm=std::hypot(ax,ay)*std::hypot(bx,by);return norm>.00001f&&std::abs(ax*bx+ay*by)>=.98f*norm;
 +    }
 +    CorrectionMatch match(Point p,float tx,float ty)const{
-+        CorrectionMatch best;if(!near(p,p))return best;
++        CorrectionMatch best;if(!overlapsBounds(p,p))return best;
 +        for(const auto& ref:pieces){
 +            float dx=ref.b.x-ref.a.x,dy=ref.b.y-ref.a.y,n=dx*dx+dy*dy;
 +            if(!aligned(tx,ty,dx,dy)||n<.000001f)continue;
@@ -55,7 +55,7 @@
 +        return best;
 +    }
 +    void addCuts(Point a,Point b,std::vector<float>& cuts)const{
-+        if(!near(a,b))return;
++        if(!overlapsBounds(a,b))return;
 +        const float dx=b.x-a.x,dy=b.y-a.y,n=dx*dx+dy*dy;if(n<.000001f)return;
 +        for(const auto& ref:pieces){
 +            if(!aligned(dx,dy,ref.b.x-ref.a.x,ref.b.y-ref.a.y))continue;
