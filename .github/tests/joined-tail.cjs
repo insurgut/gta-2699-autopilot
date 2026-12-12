@@ -4,6 +4,7 @@ const math=source.split('// JOINED_TAIL_BEGIN')[1].split('// JOINED_TAIL_END')[0
 const p=(x,y=0,z=1,dir=1)=>[x,y,z,dir,0,0,0],lap=[p(0),p(100),p(100,100),p(0,100),p(0)];
 assert.equal(c.trim(lap.concat(lap.slice(1))).length,5);
 assert.equal(c.trim(lap.concat([p(40),p(80)])).length,5);
+const shifted=lap.slice(0,-1).concat([p(0,2),p(20,2),p(40),p(80)]);assert.equal(c.trim(shifted).length,5);
 assert.equal(c.trim(lap.concat([p(40),p(80,20)])).length,7);
 assert.equal(c.trim(lap.concat([p(40),p(41,10),p(42),p(80)])).length,9);
 assert.equal(c.trim(lap).length,5);

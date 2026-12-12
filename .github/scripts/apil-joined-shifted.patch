@@ -1,0 +1,259 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.34";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.34";
++inline constexpr char apilVersion[]="0.2.35";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.35";
+--- a/src/correction_corridor.hpp
++++ b/src/correction_corridor.hpp
+@@ -4,8 +4,8 @@
+ inline float corridorWeight(double arc,double center,double radius){
+     const double w=std::max(0.0,1-std::abs(arc-center)/radius);return w*w*(3-2*w);
+ }
+-// Repeated passes over the same physical corridor are one editable line.
+-// A perpendicular crossing, another lane, or another elevation is separate.
++// Repeated passes in the same travel direction are one editable line.
++// Opposing travel, a crossing, another lane, or another elevation is separate.
+ struct CorrectionCorridor {
+     struct Piece {Point a,b;double arc=0,length=0;};
+     std::vector<Piece> pieces;double center=0,radius=0;float minX=1e9f,maxX=-1e9f,minY=1e9f,maxY=-1e9f;
+@@ -27,7 +27,7 @@
+     }
+     bool overlapsBounds(Point a,Point b)const{return std::max(a.x,b.x)>=minX-width&&std::min(a.x,b.x)<=maxX+width&&std::max(a.y,b.y)>=minY-width&&std::min(a.y,b.y)<=maxY+width;}
+     static bool aligned(float ax,float ay,float bx,float by){
+-        const float norm=std::hypot(ax,ay)*std::hypot(bx,by);return norm>.00001f&&std::abs(ax*bx+ay*by)>=.98f*norm;
++        const float norm=std::hypot(ax,ay)*std::hypot(bx,by);return norm>.00001f&&ax*bx+ay*by>=.98f*norm;
+     }
+     CorrectionMatch match(Point p,float tx,float ty)const{
+         CorrectionMatch best;if(!overlapsBounds(p,p))return best;
+--- a/src/correction_replace_tests.cpp
++++ b/src/correction_replace_tests.cpp
+@@ -22,7 +22,7 @@
+     for(size_t i=0;i<7;++i){assert(out[i].x==out[i+9].x&&out[i].y==out[i+9].y);}
+     auto opposite=repeated;opposite[4]={100,0,10,8};opposite[5]={0,0,10,8};opposite[5].direction=-1;
+     assert(correctRouteGeometry(opposite,{},0,.5f,0,20,false,25,out,timing));
+-    assert(centers(out,20)==2&&out.back().direction==-1);
++    assert(centers(out,20)==1&&out.back().direction==-1&&out.back().y==0);
+     auto split=repeated;split[4].y=split[5].y=1;
+     assert(correctRouteGeometry(split,{},0,.5f,0,20,false,25,out,timing));
+     assert(centers(out,20)==2&&centers(out,1)==0); // Coalesce a small prior split.
+@@ -46,5 +46,5 @@
+     assert(catalog.entries.size()==1&&catalog.entries[0].id==id&&catalog.entries[0].name=="Same route");
+     assert(centers(catalog.entries[0].points,20)==2);
+     std::filesystem::remove_all(dir);
+-    std::cout<<"PASS: coincident passes replaced together, sparse/reverse geometry, prior small split, separate lane/bridge/crossing, actions/policies and same route identity\n";
++    std::cout<<"PASS: coincident passes replaced together, sparse geometry and independent opposing travel, prior small split, separate lane/bridge/crossing, actions/policies and same route identity\n";
+ }
+--- a/src/joined_tail.hpp
++++ b/src/joined_tail.hpp
+@@ -16,12 +16,12 @@
+     auto it=std::lower_bound(arcs.begin()+1,arcs.end(),at);const size_t end=it==arcs.end()?points.size()-1:size_t(it-arcs.begin());
+     const double length=arcs[end]-arcs[end-1];return joinedInterpolate(points[end-1],points[end],length>.000001?float((at-arcs[end-1])/length):1.f);
+ }
+-inline bool joinedPrefixRepeats(const std::vector<Point>& points,size_t edge,float t,const std::vector<double>& arcs){
+-    Point reference[4];for(size_t k=0;k<4;++k)if(!joinedSample(points,0,0,20.f+5.f*k,reference[k]))return false;
++inline bool joinedPrefixRepeats(const std::vector<Point>& points,size_t edge,float t,const std::vector<double>& arcs,float referenceDistance){
++    Point reference[4];for(size_t k=0;k<4;++k)if(!joinedSample(points,0,0,referenceDistance+5.f*k,reference[k]))return false;
+     // A small correction around the closure can leave a short wiggle before
+     // the old prefix resumes. Verify a continuous 15 m match after it.
+     Point cursor=joinedInterpolate(points[edge],points[edge+1],t);float arc=0;
+-    for(size_t i=edge+1;i<points.size()&&arc<70;++i){
++    for(size_t i=edge+1;i<points.size()&&arc<referenceDistance+50;++i){
+         const auto& b=points[i];float dx=b.x-cursor.x,dy=b.y-cursor.y,dz=b.z-cursor.z,n=dx*dx+dy*dy+dz*dz;
+         if(n>.000001f){
+             const float f=std::clamp(((reference[0].x-cursor.x)*dx+(reference[0].y-cursor.y)*dy+(reference[0].z-cursor.z)*dz)/n,0.f,1.f);
+@@ -36,7 +36,7 @@
+                     // different arc lengths. Match the retained geometry locally, and
+                     // inspect every tail vertex as well as regular samples.
+                     auto repeated=[&](double d){
+-                        const auto b=joinedAtArc(points,arcs,at+d);const double expected=std::fmod(20+d,lap);
++                        const auto b=joinedAtArc(points,arcs,at+d);const double expected=std::fmod(referenceDistance+d,lap);
+                         for(int wrap=-1;wrap<=1;++wrap){
+                             const double center=expected+wrap*lap,lo=std::max(0.,center-10),hi=std::min(lap,center+10);
+                             if(lo>hi)continue;
+@@ -46,13 +46,13 @@
+                                 const float dx=y.x-x.x,dy=y.y-x.y,dz=y.z-x.z,n=dx*dx+dy*dy+dz*dz;
+                                 const float f=n>.000001f?std::clamp(((b.x-x.x)*dx+(b.y-x.y)*dy+(b.z-x.z)*dz)/n,0.f,1.f):0.f;
+                                 const double arc=arcs[j-1]+(arcs[j]-arcs[j-1])*f;
+-                                if(arc>=lo&&arc<=hi&&distance(joinedInterpolate(x,y,f),b)<=1.5f)return true;
++                                if(arc>=lo&&arc<=hi&&distance(joinedInterpolate(x,y,f),b)<=(d<0?(distance(b,points.front())<=5?5.f:3.f):1.5f))return true;
+                             }
+                         }
+                         return false;
+                     };
+-                    for(double d=0;d<remaining&&same;d+=5)if(!repeated(d))same=false;
+-                    for(size_t j=i;j<points.size()&&same;++j)if(arcs[j]>=at&&!repeated(arcs[j]-at))same=false;
++                    for(double d=lap-at;d<remaining&&same;d+=5)if(!repeated(d))same=false;
++                    for(size_t j=edge+1;j<points.size()&&same;++j)if(!repeated(arcs[j]-at))same=false;
+                     if(same&&repeated(remaining))return true;
+                 }
+             }
+@@ -73,11 +73,13 @@
+         const float dx=b.x-a.x,dy=b.y-a.y,dz=b.z-a.z,n=dx*dx+dy*dy+dz*dz;
+         const float norm=std::hypot(dx,dy)*std::hypot(sx,sy);if(n<.000001f||norm<.001f||dx*sx+dy*sy<.95f*norm)continue;
+         const float raw=((start.x-a.x)*dx+(start.y-a.y)*dy+(start.z-a.z)*dz)/n;if(raw<-.05f||raw>1.05f)continue;
+-        const float t=std::clamp(raw,0.f,1.f);if(traveled-length+length*t<100||distance(joinedInterpolate(a,b,t),start)>.75f||!joinedPrefixRepeats(points,i,t,arcs))continue;
++        const float t=std::clamp(raw,0.f,1.f);if(traveled-length+length*t<100||distance(joinedInterpolate(a,b,t),start)>3.f)continue;
++        bool repeats=false;for(float referenceDistance:{20.f,40.f,60.f,80.f})if(joinedPrefixRepeats(points,i,t,arcs,referenceDistance)){repeats=true;break;}
++        if(!repeats)continue;
+         auto closing=t<=.0001f?a:b;if(t>.0001f&&t<.9999f){closing.waitMs=0;closing.enterCount=0;}
+         closing.x=start.x;closing.y=start.y;closing.z=start.z;
+         std::vector<Point> result(points.begin(),points.begin()+i+1);
+-        if(distance(result.back(),closing)<.01f)result.back()=closing;else result.push_back(closing);
++        if(t<=.0001f||distance(result.back(),closing)<.01f)result.back()=closing;else result.push_back(closing);
+         if(result.size()<2||result.size()>=points.size())continue;
+         const auto removed=points.size()-result.size();points=std::move(result);return removed;
+     }
+--- a/src/joined_tail_tests.cpp
++++ b/src/joined_tail_tests.cpp
+@@ -1,6 +1,8 @@
+ #include "route_merge.hpp"
+ #include "route_catalog.hpp"
+ #include "speed_profile.hpp"
++#include "driving.hpp"
++#include "route_selection.hpp"
+ #include <cassert>
+ #include <iostream>
+ static void checkGovernor(float target){
+@@ -11,13 +13,34 @@
+     for(unsigned i=0;i<1000;++i){const float braking=brake.update(speed,target,true,true),gas=braking>0?0:routeThrottleDuty(speed,target,target,true);speed=std::max(0.f,speed+(gas*2.5f-braking*4.f-.12f)*.05f);}
+     assert(speed<=target+.21f&&speed>target-1);
+ }
++static void checkSavedLimits(const std::vector<Point>& route){
++    size_t tested=0;
++    for(size_t i=0;i+1<route.size();++i){
++        const auto& a=route[i];const auto& b=route[i+1];const float length=distance(a,b);
++        if(b.speedLimit<=0||length<3)continue;
++        const auto pos=joinedInterpolate(a,b,.5f);
++        const auto output=gearDriveOutput(route,i,pos,(b.x-a.x)/length,(b.y-a.y)/length,25,555.f/3.6f,b.direction,SIZE_MAX,false);
++        assert(output.segment==i&&output.targetSpeed<=b.speedLimit+.001f);
++        RouteCruiseBrake brake;if(b.speedLimit<24)assert(brake.update(25,output.targetSpeed,true,true)>0);
++        const auto tail=continueRoute(route,RoutePick{i,.5f,0,0,0,true},false);
++        assert(tail.size()>1&&tail[1].speedLimit==b.speedLimit);
++        assert(routeSpeedCap(tail,0,555.f/3.6f)<=b.speedLimit+.001f);++tested;
++    }
++    assert(tested>0);std::cout<<"Verified "<<tested<<" explicit speed edges before/after resume\n";
++}
+ int main(int argc,char** argv){
++    if(argc==3&&std::string(argv[1])=="--verify"){
++        std::vector<Point> route;RouteInputs input;assert(loadRoute(argv[2],route,&input));
++        assert(distance(route.front(),route.back())<.01f&&trimRepeatedJoinedTail(route)==0);
++        checkSavedLimits(route);checkGovernor(60.f/3.6f);
++        std::cout<<"PASS: repaired route loads, remains clean and retains explicit section limits\n";return 0;
++    }
+     if(argc==4&&std::string(argv[1])=="--clean"){
+         std::vector<Point> route;RouteInputs input;assert(loadRoute(argv[2],route,&input));const auto before=route.size();
+         const auto removed=trimRepeatedJoinedTail(route);assert(removed>0&&distance(route.front(),route.back())<.01f);
+         RouteInputs timing;timing.pace=input.pace==RecordedPace::Unavailable?RecordedPace::Unavailable:RecordedPace::Disabled;
+         assert(writeRoute(argv[3],route,&timing));std::vector<Point> reopened;assert(loadRoute(argv[3],reopened)&&reopened.size()==route.size());
+-        assert(trimRepeatedJoinedTail(reopened)==0);checkGovernor(25);
++        assert(trimRepeatedJoinedTail(reopened)==0);checkGovernor(25);checkGovernor(60.f/3.6f);checkSavedLimits(reopened);
+         std::cout<<"Cleaned joined route: before="<<before<<" after="<<route.size()<<" removed="<<removed<<"; closure, reload, idempotence and 90 km/h governor passed\n";return 0;
+     }
+     std::vector<Point> lap{{0,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8}};
+@@ -26,6 +49,7 @@
+     assert(doubled[1].enterCount==1&&doubled[1].speedLimit==25&&doubled[1].ignoreObstacles);assert(trimRepeatedJoinedTail(doubled)==0);
+     auto partial=lap;partial.push_back({40,0,1,8});partial.push_back({80,0,1,8});assert(trimRepeatedJoinedTail(partial)==2&&partial.size()==5);
+     auto ordinary=lap;assert(trimRepeatedJoinedTail(ordinary)==0);
++    auto shifted=lap;shifted.back().y=2;shifted.push_back({20,2,1,8});shifted.push_back({40,0,1,8});shifted.push_back({80,0,1,8});assert(trimRepeatedJoinedTail(shifted)==3&&shifted.size()==5);
+     auto branch=lap;branch.push_back({40,0,1,8});branch.push_back({80,20,1,8});assert(trimRepeatedJoinedTail(branch)==0);
+     auto detour=lap;detour.push_back({40,0,1,8});detour.push_back({41,10,1,8});detour.push_back({42,0,1,8});detour.push_back({80,0,1,8});assert(trimRepeatedJoinedTail(detour)==0);
+     std::vector<Point> lead{{0,0,1,8},{0,0,1,8},{200,0,1,8},{300,0,1,8}};assert(trimRepeatedJoinedTail(lead)==0);
+@@ -34,7 +58,9 @@
+     auto reverse=lap;reverse.push_back({100,0,1,8,0,-1});assert(trimRepeatedJoinedTail(reverse)==0);
+     auto after=lap;after.insert(after.end(),lap.begin()+1,lap.end());const auto count=after.size();assert(trimRepeatedJoinedTail(after,5)==0&&after.size()==count);
+     std::vector<Point> prefix{{0,0,1,8},{50,0,1,8}},target{{50,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8},{50,0,1,8},{100,0,1,8}};
++    target[1].speedLimit=60.f/3.6f;
+     std::vector<Point> joined;assert(mergeRoutePoints(prefix,target,joined));assert(joined.size()==6&&distance(joined.front(),joined.back())<.01f);
+-    checkGovernor(25);checkGovernor(10);RouteCruiseBrake old;assert(old.update(25.8f,25,true)==0);
++    assert(joined[2].speedLimit==60.f/3.6f);checkSavedLimits(joined);
++    checkGovernor(25);checkGovernor(10);checkGovernor(60.f/3.6f);RouteCruiseBrake old;assert(old.update(25.8f,25,true)==0);
+     std::cout<<"PASS: full/partial repeated tail removed, preserved speed/actions, closure/idempotence, distinct/bridge/reverse/seam guards, join integration and explicit governor\n";
+ }
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.34',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.35',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.34</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.35</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
+--- a/ui/route-editor.js
++++ b/ui/route-editor.js
+@@ -584,17 +584,17 @@
+       const gap=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+       function sample(edge,t,meters){let cursor=lerp(points[edge],points[edge+1],t);for(let i=edge+1;i<points.length;i++){const length=gap(cursor,points[i]);if(meters<=length&&length>.00001)return lerp(cursor,points[i],meters/length);meters-=length;cursor=points[i];}return null;}
+       function atArc(at){let lo=1,hi=points.length-1;while(lo<hi){const mid=(lo+hi)>>1;if(arcs[mid]<at)lo=mid+1;else hi=mid;}const length=arcs[lo]-arcs[lo-1];return lerp(points[lo-1],points[lo],length>.000001?(at-arcs[lo-1])/length:1);}
+-      function repeats(edge,t){
+-          const ref=[20,25,30,35].map(d=>sample(0,0,d));if(ref.some(p=>!p))return false;
++      function repeats(edge,t,referenceDistance){
++          const ref=[0,5,10,15].map(d=>sample(0,0,referenceDistance+d));if(ref.some(p=>!p))return false;
+           let cursor=lerp(points[edge],points[edge+1],t),arc=0;
+-          for(let i=edge+1;i<points.length&&arc<70;i++){
++          for(let i=edge+1;i<points.length&&arc<referenceDistance+50;i++){
+               const b=points[i],dx=b[0]-cursor[0],dy=b[1]-cursor[1],dz=b[2]-cursor[2],n=dx*dx+dy*dy+dz*dz;
+               if(n>.000001){const f=Math.max(0,Math.min(1,((ref[0][0]-cursor[0])*dx+(ref[0][1]-cursor[1])*dy+(ref[0][2]-cursor[2])*dz)/n));
+                   if(gap(lerp(cursor,b,f),ref[0])<=.75){const sourceT=i===edge+1?t+(1-t)*f:f;
+                       if(ref.every((p,k)=>{const q=sample(i-1,sourceT,5*k);return q&&q[3]===p[3]&&gap(q,p)<=.75;})){
+                           const lap=arcs[edge]+(arcs[edge+1]-arcs[edge])*t,at=arcs[i-1]+(arcs[i]-arcs[i-1])*sourceT,remaining=arcs.at(-1)-at;
+                           const repeated=d=>{
+-                              const b=atArc(at+d),expected=(20+d)%lap;
++                              const b=atArc(at+d),expected=(referenceDistance+d)%lap;
+                               for(let wrap=-1;wrap<=1;wrap++){
+                                   const center=expected+wrap*lap,lo=Math.max(0,center-10),hi=Math.min(lap,center+10);if(lo>hi)continue;
+                                   let l=1,r=arcs.length;while(l<r){const m=(l+r)>>1;if(arcs[m]<lo)l=m+1;else r=m;}
+@@ -602,13 +602,13 @@
+                                       const x=points[j-1],y=points[j];if(y[3]!==b[3])continue;
+                                       const v=y.slice(0,3).map((n,k)=>n-x[k]),n=v.reduce((a,b)=>a+b*b,0),f=n>1e-6?Math.max(0,Math.min(1,v.reduce((sum,n,k)=>sum+(b[k]-x[k])*n,0)/n)):0;
+                                       const arc=arcs[j-1]+(arcs[j]-arcs[j-1])*f;
+-                                      if(arc>=lo&&arc<=hi&&gap(lerp(x,y,f),b)<=1.5)return true;
++                                      if(arc>=lo&&arc<=hi&&gap(lerp(x,y,f),b)<=(d<0?(gap(b,start)<=5?5:3):1.5))return true;
+                                   }
+                               }
+                               return false;
+                           };let same=true;
+-                          for(let d=0;d<remaining&&same;d+=5)if(!repeated(d))same=false;
+-                          for(let j=i;j<points.length&&same;j++)if(arcs[j]>=at&&!repeated(arcs[j]-at))same=false;
++                          for(let d=lap-at;d<remaining&&same;d+=5)if(!repeated(d))same=false;
++                          for(let j=edge+1;j<points.length&&same;j++)if(!repeated(arcs[j]-at))same=false;
+                           if(same&&repeated(remaining))return true;
+                       }
+                   }
+@@ -624,10 +624,10 @@
+           const dx=b[0]-a[0],dy=b[1]-a[1],dz=b[2]-a[2],n=dx*dx+dy*dy+dz*dz,norm=Math.hypot(dx,dy)*Math.hypot(sx,sy);
+           if(n<.000001||norm<.001||dx*sx+dy*sy<.95*norm)continue;
+           const raw=((start[0]-a[0])*dx+(start[1]-a[1])*dy+(start[2]-a[2])*dz)/n;if(raw<-.05||raw>1.05)continue;
+-          const t=Math.max(0,Math.min(1,raw));if(traveled-length+length*t<100||gap(lerp(a,b,t),start)>.75||!repeats(i,t))continue;
++          const t=Math.max(0,Math.min(1,raw));if(traveled-length+length*t<100||gap(lerp(a,b,t),start)>3||![20,40,60,80].some(referenceDistance=>repeats(i,t,referenceDistance)))continue;
+           const closing=(t<=.0001?a:b).slice();if(t>.0001&&t<.9999){closing[4]=0;closing[5]=0;}
+           for(let k=0;k<3;k++)closing[k]=start[k];
+-          const result=points.slice(0,i+1);if(gap(result.at(-1),closing)<.01)result[result.length-1]=closing;else result.push(closing);
++          const result=points.slice(0,i+1);if(t<=.0001||gap(result.at(-1),closing)<.01)result[result.length-1]=closing;else result.push(closing);
+           if(result.length>=2&&result.length<points.length)return result;
+       }
+       return points;
+@@ -1010,7 +1010,7 @@
+           }
+       }
+       const near=(a,b)=>Math.max(a[0],b[0])>=bounds[0]-width&&Math.min(a[0],b[0])<=bounds[1]+width&&Math.max(a[1],b[1])>=bounds[2]-width&&Math.min(a[1],b[1])<=bounds[3]+width;
+-      const aligned=(ax,ay,bx,by)=>{const norm=Math.hypot(ax,ay)*Math.hypot(bx,by);return norm>.00001&&Math.abs(ax*bx+ay*by)>=.98*norm;};
++      const aligned=(ax,ay,bx,by)=>{const norm=Math.hypot(ax,ay)*Math.hypot(bx,by);return norm>.00001&&ax*bx+ay*by>=.98*norm;};
+       function warp(p,tx,ty,arc){
+           const own=whole?1:correctionArcWeight(arc,center,radius);let best=null;
+           if(!whole&&near(p,p))for(const r of refs){
