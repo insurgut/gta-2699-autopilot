@@ -12,6 +12,9 @@ const centers=(a,y)=>a.filter(p=>Math.abs(p[0]-50)<.001&&Math.abs(p[1]-y)<.001).
 assert.equal(centers(result,20),2);assert.equal(centers(result,0),0);assert.equal(result.length,16);
 for(let i=0;i<7;i++)assert.equal(JSON.stringify(result[i]),JSON.stringify(result[i+9]));
 const split=route.map(p=>p.slice());split[4][1]=split[5][1]=1;
+const opposite=route.map(p=>p.slice());opposite[4]=p(100,1);opposite[5]=p(0,1);
+result=ctx.preview(opposite,0,.5,0,20,false,25);assert.equal(centers(result,20),1);assert.equal(result.at(-1)[1],1);
+assert.ok(result.some(p=>p[0]===100&&p[1]===1),'opposing lane start retained');
 assert.equal(centers(ctx.preview(split,0,.5,0,20,false,25),20),2);
 const lane=route.map(p=>p.slice());lane[4][1]=lane[5][1]=4;
 result=ctx.preview(lane,0,.5,0,20,false,25);assert.equal(result.at(-1)[1],4);assert.equal(centers(result,20),1);

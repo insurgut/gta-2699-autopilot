@@ -30,6 +30,7 @@ on:
       - .github/scripts/apil-correction-replace*
       - .github/scripts/apil-joined-speed*
       - .github/scripts/apil-joined-tail-verify*
+      - .github/scripts/apil-joined-shifted*
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -130,6 +131,8 @@ jobs:
         run: python3 .github/scripts/apil-joined-speed.py
       - name: Apply APIL 0.2.34 complete joined tail verification
         run: python3 .github/scripts/apil-joined-tail-verify.py
+      - name: Apply APIL 0.2.35 shifted joined start and independent opposing lines
+        run: python3 .github/scripts/apil-joined-shifted.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
