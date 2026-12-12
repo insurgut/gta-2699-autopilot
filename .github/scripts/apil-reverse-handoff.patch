@@ -1,0 +1,106 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.36";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.36";
++inline constexpr char apilVersion[]="0.2.37";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.37";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1106,7 +1106,7 @@
+                 if(mode==Mode::Drive&&stallDetector.update(now,sample.position.x,sample.position.y,speed,throttle,true)){
+                     stallDetector.reset();throttleSince=0;release();
+                     if(localRouteRejoinPending&&!reverseSection){forwardDetour.path.clear();forwardDetour.lastTry=0;lastMotion=now;message=L"Повторно проверяю возврат на маршрут.";}
+-                    else if(reverseSection)emergency(L"Задний ход остановился. Проверь положение грузовика на траектории.");
++                    else if(reverseSection){markFlight(now,"reverse route stalled");emergency(L"Задний ход остановился. Проверь положение грузовика на траектории.");}
+                     else if(smartEnabled(improvements.autoRecovery)&&radarEnabled()&&sample.radarValid&&grid.complete){
+                         size_t goalIndex=std::min(std::min(segment+4,activeRoute.size()-1),pendingStop);auto goal=activeRoute[goalIndex];
+                         recoveryGoal={goal.x,goal.y,goal.z};resumeDirection=driveDirection;mode=Mode::RecoveryBrake;recoveryDeadline=now+4000;
+--- a/src/driving.hpp
++++ b/src/driving.hpp
+@@ -61,6 +61,12 @@
+     target=std::min(target,stopCap);
+     float finalDist=distance(pos,r[end]);
+     bool arrived=bestI+3>=end&&finalDist<(gearBoundary?.35f:(stopAt<r.size()?1.8f:3.0f));
++    // At a gear change the projected stopping distance can reach zero while
++    // the truck remains slightly beside the recorded endpoint. Once stationary
++    // on the final edge, complete the stop instead of holding a zero target
++    // forever. Ordered progress and the bounded endpoint distance remain required.
++    if(gearBoundary&&bestI+1==end&&speed<=.45f&&remaining<=.35f&&finalDist<=3.f)
++        arrived=true;
+     return {steering,arrived?0:target,best,bestI,arrived,policyCap,curveCap,stopCap};
+ }
+ inline DriveOutput gearDriveOutput(const std::vector<Point>&r,size_t from,Point pos,float fx,float fy,float speed,float cap,int direction,size_t stopAt=SIZE_MAX,bool anticipate=true,float maxLook=65.0f,float stopDeceleration=4.5f){
+--- /dev/null
++++ b/src/reverse_handoff_tests.cpp
+@@ -0,0 +1,47 @@
++#include "driving.hpp"
++#include "stops.hpp"
++#include "reverse_sections.hpp"
++#include "progress_policy.hpp"
++#include <cassert>
++#include <iostream>
++
++static Point besideEnd(const std::vector<Point>& r,size_t end,float offset,float remaining=.03f){
++    const auto& a=r[end-1];const auto& b=r[end];const float length=distance(a,b);
++    assert(length>.01f);auto p=b;
++    p.x-=(b.x-a.x)*remaining/length;p.y-=(b.y-a.y)*remaining/length;p.z-=(b.z-a.z)*remaining/length;
++    const float flat=std::hypot(b.x-a.x,b.y-a.y);assert(flat>.01f);
++    p.x+=(b.y-a.y)*offset/flat;p.y-=(b.x-a.x)*offset/flat;return p;
++}
++static void checkHandoff(const std::vector<Point>& r,size_t end){
++    assert(end>0&&end+1<r.size()&&r[end].direction==-1&&r[end+1].direction==1);
++    const auto car=besideEnd(r,end,2.55f);
++    const float dx=r[end].x-r[end-1].x,dy=r[end].y-r[end-1].y,flat=std::hypot(dx,dy);
++    const float fx=-dx/flat,fy=-dy/flat;
++    // This is the former deadlock: stopping distance is exhausted but the
++    // recorded endpoint lies outside the old 35 cm arrival circle.
++    assert(distance(car,r[end])>.35f);
++    const auto reached=gearDriveOutput(r,end-1,car,fx,fy,0,REVERSE_SECTION_MAX_SPEED,-1,end,false);
++    assert(reached.arrived&&reached.targetSpeed==0&&reached.segment==end-1);
++    HoldClock hold;assert(!hold.update(1000,0,600));assert(hold.update(1600,0,600));
++    const auto next=nextStop(r,end+1);
++    const auto forward=gearDriveOutput(r,end,car,fx,fy,0,555.f/3.6f,1,next,false);
++    assert(!forward.arrived&&forward.targetSpeed>0&&r[forward.segment+1].direction==1);
++    for(float side:{-2.55f,0.f,.6f,2.55f}){
++        const auto p=besideEnd(r,end,side);
++        assert(gearDriveOutput(r,end-1,p,fx,fy,0,REVERSE_SECTION_MAX_SPEED,-1,end,false).arrived);
++    }
++    assert(!gearDriveOutput(r,end-1,car,fx,fy,2,REVERSE_SECTION_MAX_SPEED,-1,end,false).arrived);
++    const auto far=besideEnd(r,end,4);
++    assert(!gearDriveOutput(r,end-1,far,fx,fy,0,REVERSE_SECTION_MAX_SPEED,-1,end,false).arrived);
++}
++int main(int argc,char** argv){
++    if(argc==3){std::vector<Point> route;assert(loadRoute(argv[1],route));const auto end=std::stoull(argv[2]);checkHandoff(route,end);std::cout<<"PASS: recorded reverse endpoint, stationary handoff, hold and forward continuation at point "<<end<<"\n";return 0;}
++    std::vector<Point> r{{0,0,1,8},{10,0,1,4},{5,0,1,2,0,-1},{0,0,1,0,600,-1},{.2f,0,1,1},{10,0,1,8},{30,0,1,8}};
++    checkHandoff(r,3);
++    const auto early=besideEnd(r,3,2.55f,2);
++    assert(!gearDriveOutput(r,2,early,1,0,0,REVERSE_SECTION_MAX_SPEED,-1,3,false).arrived);
++    // Ordinary forward destinations retain their existing arrival rules.
++    auto forward=r;for(auto& p:forward)p.direction=1;
++    assert(!gearDriveOutput(forward,5,{27,2.55f,1,0},1,0,0,8,1,6,false).arrived);
++    std::cout<<"PASS: offset reverse endpoint completes after stopping; moving, distant and early cases remain bounded; forward continuation and ordinary destinations preserved\n";
++}
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.36',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.37',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.36</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.37</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>

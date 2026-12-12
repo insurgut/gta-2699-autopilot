@@ -32,6 +32,7 @@ on:
       - .github/scripts/apil-joined-tail-verify*
       - .github/scripts/apil-joined-shifted*
       - .github/scripts/apil-joined-final*
+      - .github/scripts/apil-reverse-handoff*
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -136,6 +137,8 @@ jobs:
         run: python3 .github/scripts/apil-joined-shifted.py
       - name: Apply APIL 0.2.36 final joined route persistence cleanup
         run: python3 .github/scripts/apil-joined-final.py
+      - name: Apply APIL 0.2.37 reverse endpoint handoff
+        run: python3 .github/scripts/apil-reverse-handoff.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -326,6 +329,18 @@ jobs:
         with:
           name: APIL-joined-save-regression
           path: apil-build/dist/APIL-joined-save-tests.exe
+          if-no-files-found: error
+      - name: Test reverse endpoint handoff and forward continuation
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I src src/reverse_handoff_tests.cpp -o /tmp/apil-reverse-handoff-tests
+          /tmp/apil-reverse-handoff-tests
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/reverse_handoff_tests.cpp -o dist/APIL-reverse-handoff-tests.exe
+      - name: Upload reverse endpoint handoff regression
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-reverse-handoff-regression
+          path: apil-build/dist/APIL-reverse-handoff-tests.exe
           if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build
