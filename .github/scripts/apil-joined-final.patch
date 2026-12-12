@@ -1,0 +1,147 @@
+--- a/src/apil_release.hpp
++++ b/src/apil_release.hpp
+@@ -1,3 +1,3 @@
+ #pragma once
+-inline constexpr char apilVersion[]="0.2.35";
+-inline constexpr wchar_t apilVersionWide[]=L"0.2.35";
++inline constexpr char apilVersion[]="0.2.36";
++inline constexpr wchar_t apilVersionWide[]=L"0.2.36";
+--- a/src/controller.cpp
++++ b/src/controller.cpp
+@@ -1644,7 +1644,7 @@
+             RouteInputs input;
+             input.pace=allEnabled?RecordedPace::Enabled:anyAvailable?RecordedPace::Disabled:RecordedPace::Unavailable;
+             const auto endpoints=routeCatalog.entries[current].endpoints;
+-            if(!routeCatalog.add(chain.points,routeCatalog.nextJoinedRouteName(),0,&input)){
++            if(!routeCatalog.addJoined(chain.points,&input)){
+                 reply(L"Не удалось сохранить склеенный маршрут.");return;
+             }
+             const size_t index=routeCatalog.entries.size()-1;
+@@ -1778,7 +1778,7 @@
+                     }
+                 }
+                 if(joinedWaits.entries.size()>4096){message=L"Слишком много объектов ожидания для объединения.";updateWebState();return;}
+-                if(!routeCatalog.add(merged,routeCatalog.nextJoinedRouteName(),0,&mergedInput)){
++                if(!routeCatalog.addJoined(merged,&mergedInput)){
+                     message=L"Не удалось сохранить объединённый маршрут.";updateWebState();return;
+                 }
+                 size_t newIndex=routeCatalog.entries.size()-1;auto waitPath=routeCatalog.file(newIndex);waitPath+=L".waiting";
+--- /dev/null
++++ b/src/joined_save_tests.cpp
+@@ -0,0 +1,46 @@
++#include "route_catalog.hpp"
++#include "route_sections.hpp"
++#include "driving.hpp"
++#include <cassert>
++#include <iostream>
++
++static void checkLimits(const std::vector<Point>& points){
++    size_t tested=0;
++    for(size_t i=0;i+1<points.size();++i){
++        const auto& a=points[i];const auto& b=points[i+1];const float length=distance(a,b);
++        if(b.speedLimit<=0||length<3)continue;
++        const auto pos=joinedInterpolate(a,b,.5f);
++        const auto output=gearDriveOutput(points,i,pos,(b.x-a.x)/length,(b.y-a.y)/length,25,555.f/3.6f,b.direction,SIZE_MAX,false);
++        assert(output.segment==i&&output.targetSpeed<=b.speedLimit+.001f);++tested;
++    }
++    assert(tested>0);std::cout<<"Verified "<<tested<<" persisted speed-limited edges\n";
++}
++int main(int argc,char** argv){
++    const auto directory=std::filesystem::temp_directory_path()/("apil-final-join-"+std::to_string(inputClock()));
++    RouteCatalog catalog;catalog.open(directory);
++    if(argc==3){
++        std::vector<Point> source;RouteInputs input;assert(loadRoute(argv[1],source,&input));
++        const auto before=source.size();input.pace=RecordedPace::Disabled;input.events.clear();input.anchors.clear();input.duration=0;
++        assert(catalog.addJoined(source,&input));catalog.open(directory);assert(catalog.entries.size()==1);
++        const auto& saved=catalog.entries[0];assert(saved.points.size()<before&&source.size()==before);
++        auto again=saved.points;assert(trimRepeatedJoinedTail(again)==0);
++        checkLimits(saved.points);assert(writeRoute(argv[2],saved.points,&saved.input));
++        std::cout<<"PASS: final catalog save/reload "<<before<<" -> "<<saved.points.size()<<"; idempotent and section limits preserved\n";
++        std::filesystem::remove_all(directory);return 0;
++    }
++    // The last selected seam is beyond the closure. Draft cleanup deliberately
++    // retains its indices; final catalog save must still remove the whole repeat.
++    std::vector<Point> source{{0,0,1,8},{100,0,1,8},{100,100,1,8},{0,100,1,8},{0,0,1,8},{40,0,1,8},{80,0,1,8}};
++    source[1].speedLimit=60.f/3.6f;source[2].enterCount=1;
++    auto draft=source;assert(trimRepeatedJoinedTail(draft,5)==0&&draft.size()==7);
++    RouteInputs input;input.pace=RecordedPace::Disabled;
++    assert(catalog.addJoined(draft,&input));const auto id=catalog.entries[0].id;
++    assert(draft.size()==7&&catalog.entries[0].points.size()==5);
++    catalog.open(directory);assert(catalog.entries.size()==1&&catalog.entries[0].id==id);
++    const auto& saved=catalog.entries[0];assert(saved.points[1].speedLimit==60.f/3.6f&&saved.points[2].enterCount==1);
++    checkLimits(saved.points);
++    assert(catalog.add(source,"Ordinary recording"));assert(catalog.entries.back().points.size()==7);
++    auto branch=source;branch.back().y=20;assert(catalog.addJoined(branch));assert(catalog.entries.back().points.size()==branch.size());
++    std::filesystem::remove_all(directory);
++    std::cout<<"PASS: final save trims repeats before protected seams, keeps draft indices, limits, actions and distinct continuations; ordinary recording unchanged\n";
++}
+--- a/src/route_catalog.hpp
++++ b/src/route_catalog.hpp
+@@ -1,5 +1,6 @@
+ #pragma once
+ #include "route.hpp"
++#include "joined_tail.hpp"
+ #include "endpoint_settings.hpp"
+ #include <random>
+ #include <cstdint>
+@@ -48,6 +49,13 @@
+ entries.push_back(std::move(r));}std::sort(entries.begin(),entries.end(),[](const auto&a,const auto&b){return a.id<b.id;});}
+  bool add(const std::vector<Point>&points,const std::string&name="",uint32_t color=0,const RouteInputs*input=nullptr){SavedRoute r;r.id=std::to_string(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::system_clock::now().time_since_epoch()).count());while(std::filesystem::exists(dir/(r.id+".txt")))r.id+='1';r.name=name.empty()?u8"Маршрут "+std::to_string(entries.size()+1):name;r.color=color?color:randomRouteColor();while(std::any_of(entries.begin(),entries.end(),[&](const auto&e){return e.color==r.color;}))r.color=randomRouteColor();r.points=points;if(input)r.input=*input;auto file=dir/(r.id+".txt"),temp=file;temp+=".tmp";if(!writeRoute(temp,points,input)||!metadata(r.id,r.name,r.color)||!replaceRouteFile(temp,file))return false;entries.push_back(std::move(r));return true;}
+  std::filesystem::path file(size_t index)const{return index<entries.size()?dir/(entries[index].id+".txt"):std::filesystem::path{};}
++ // Intermediate drafts protect selected seam indices for undo/continuation.
++ // Final persistence must normalize the whole route, including repeats whose
++ // closure precedes the last selected seam. Keep ordinary route recording intact.
++ bool addJoined(const std::vector<Point>& points,const RouteInputs* input=nullptr){
++    auto finished=points;trimRepeatedJoinedTail(finished);
++    return add(finished,nextJoinedRouteName(),0,input);
++ }
+ 
+  std::string nextJoinedRouteName()const{
+     // Reuse the first free number. Deletion and reopening need no counter file.
+--- a/ui/app.js
++++ b/ui/app.js
+@@ -1,7 +1,7 @@
+ 'use strict';
+ (() => {
+ const {card,button,toggle,input,section,escape,icon}=Components;
+-let state={version:'0.2.35',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
++let state={version:'0.2.36',updateStatus:'Проверка обновлений…',connected:false,connecting:false,gpsEnabled:true,gpsDriving:false,gpsStatus:'Внешнее чтение GPS ещё не подключено.',gpsSpeed:30,gpsWheelStep:5,gpsPreview:true,recording:false,playing:false,points:0,segment:0,speed:0,target:'30',laps:0,odometer:0,navigatorTarget:30,routeName:'Маршрут',mode:'Ожидание',message:'Подключи игру, затем запиши маршрут.',connection:'Войди в District и сядь за руль.',sceneStatus:'3D-обзор окружения',radar:true,overlay:true,scene:true,loop:false,horn:true,anticipatorySpeed:true,stableDetour:true,autoRecovery:true,trafficPrediction:true,flightRecording:true,cell:'1.25',radius:'20',panelWidth:360,panelHeight:480,panelOpacity:85,panelMap:false,panelMapOpacity:75,routeColor:'#FFFFFF',selectedRoute:'',finishIgnoreSeconds:0,finishPauseSeconds:0,routes:[],models:[],path:[],position:[0,0]};
+ let currentPage='settings', modelSignature='';
+ const send=message=>{if(window.chrome?.webview)window.chrome.webview.postMessage(message);};
+ const shortcuts=[
+--- a/ui/index.html
++++ b/ui/index.html
+@@ -11,7 +11,7 @@
+ <button data-command="window:close" aria-label="Закрыть" title="Закрыть"><svg viewBox="0 0 24 24"><path fill="currentColor" d="m12 13.4l-4.9 4.9q-.275.275-.7.275t-.7-.275t-.275-.7t.275-.7l4.9-4.9l-4.9-4.9q-.275-.275-.275-.7t.275-.7t.7-.275t.7.275l4.9 4.9l4.9-4.9q.275-.275.7-.275t.7.275t.275.7t-.275.7L13.4 12l4.9 4.9q.275.275.275.7t-.275.7t-.7.275t-.7-.275z"/></svg></button></div></header>
+ <div class="app-body flex p-1.5 h-full w-full">
+ <aside class="sidebar w-[210px] transition-all duration-300 ease-in-out pl-1 pr-3 pt-2.5 flex gap-6.5 flex-col h-full" id="sidebar">
+-<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.35</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
++<div class="flex pl-3 flex-col relative"><div class="brand"><div class="flex items-end gap-0.5"><p class="font-bold">APIL</p></div><p class="description text-[11px] font-medium -my-0.5"><span data-text="version">0.2.36</span></p><p class="apil-update" data-text="updateStatus" role="status"></p><p class="description text-[11px]">District</p></div><button class="collapse-sidebar" id="collapse" aria-label="Свернуть панель" title="Свернуть панель"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m14 6-6 6 6 6"/></svg></button></div>
+ <div class="flex flex-col flex-1 min-h-0"><div class="nav-scroll flex flex-col gap-6.5 flex-1 min-h-0 overflow-y-auto overflow-x-hidden">
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Основное</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="dashboard">Главная</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="route">Маршруты</button></div>
+ <div class="flex flex-col gap-0"><div class="px-3 flex py-1.5"><p class="description text-[11px] font-medium">Автопилот</p></div><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="settings">Настройки</button><button class="sidebar-link px-3 py-1 flex hover:bg-control/50 rounded-md transition-colors whitespace-nowrap" data-page="diagnostics">Диагностика</button></div>
+--- a/ui/route-editor.js
++++ b/ui/route-editor.js
+@@ -658,10 +658,10 @@
+       if(!hit)return false;
+       const result=appendPreview(d.points,d.exit,hit.route.points,hit.index);
+       if(result.error){d.error=result.error;renderRouteChain();draw();return true;}
+-      d.history.push({points:d.points,tailId:d.tailId,minExit:d.minExit,marks:d.marks.slice()});
++      d.history.push({points:d.points,finalPoints:d.finalPoints,tailId:d.tailId,minExit:d.minExit,marks:d.marks.slice()});
+       d.marks=d.marks.concat([{a:d.points[d.exit],b:hit.route.points[hit.index]}]);
+       d.steps.push({exit:d.exit,target:hit.route.id,entry:hit.index,count:hit.route.points.length});
+-      d.points=result.points;d.minExit=result.seam;d.tailId=hit.route.id;d.phase='ready';d.error='';overviewFirst=null;
++      d.points=result.points;d.finalPoints=trimJoinedTail(d.points);d.minExit=result.seam;d.tailId=hit.route.id;d.phase='ready';d.error='';overviewFirst=null;
+       renderRouteChain();draw();return true;
+   }
+   chainButton('continue').onclick=()=>{if(chainDraft&&!chainDraft.saving&&chainDraft.steps.length<8){chainDraft.phase='exit';chainDraft.error='';renderRouteChain();draw();}};
+@@ -717,7 +717,8 @@
+           ctx.strokeText(r.name,pos[0]+8,pos[1]-8);ctx.fillText(r.name,pos[0]+8,pos[1]-8);ctx.restore();
+       }
+       if(!d)return;
+-      strokeJoinPath(d.points,0,d.points.length-1,'#63e6a0',1,5,false,true);
++      const finalPoints=(d.phase==='ready'||d.saving)&&d.finalPoints?d.finalPoints:d.points;
++      strokeJoinPath(finalPoints,0,finalPoints.length-1,'#63e6a0',1,5,false,true);
+       for(let i=0;i<d.marks.length;++i){const m=d.marks[i];
+           const p=project(m.a),q=project(m.b);
+           if(Math.hypot(p[0]-q[0],p[1]-q[1])<18)drawJoinPoint(m.a,'#63e6a0',pairName(i));

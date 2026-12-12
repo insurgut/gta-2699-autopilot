@@ -31,6 +31,7 @@ on:
       - .github/scripts/apil-joined-speed*
       - .github/scripts/apil-joined-tail-verify*
       - .github/scripts/apil-joined-shifted*
+      - .github/scripts/apil-joined-final*
       - source/archive.part-*.b64
       - .github/workflows/apil-release.yml
   pull_request:
@@ -133,6 +134,8 @@ jobs:
         run: python3 .github/scripts/apil-joined-tail-verify.py
       - name: Apply APIL 0.2.35 shifted joined start and independent opposing lines
         run: python3 .github/scripts/apil-joined-shifted.py
+      - name: Apply APIL 0.2.36 final joined route persistence cleanup
+        run: python3 .github/scripts/apil-joined-final.py
       - name: Extract source ZIP safely
         run: |
           python3 - <<'PY'
@@ -311,6 +314,18 @@ jobs:
         with:
           name: APIL-joined-speed-regression
           path: apil-build/dist/APIL-joined-speed-tests.exe
+          if-no-files-found: error
+      - name: Test final joined route catalog persistence
+        working-directory: apil-build
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -I src src/joined_save_tests.cpp -o /tmp/apil-joined-save-tests
+          /tmp/apil-joined-save-tests
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -s -I src src/joined_save_tests.cpp -o dist/APIL-joined-save-tests.exe
+      - name: Upload final joined route save regression
+        uses: actions/upload-artifact@v4
+        with:
+          name: APIL-joined-save-regression
+          path: apil-build/dist/APIL-joined-save-tests.exe
           if-no-files-found: error
       - name: Build Windows x64 application
         working-directory: apil-build
